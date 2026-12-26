@@ -1,0 +1,241 @@
+#import "EnginePrivate.h"
+NSString *S(const xmlChar *p) { return p ? [NSString stringWithUTF8String:(const char *)p] ?: @"" : @""; }
+NSString *trim(NSString *s) {
+    return [s ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+NSString *tag(xmlNodePtr p) { return p && p->type == XML_ELEMENT_NODE ? S(p->name).lowercaseString : @""; }
+NSString *get(xmlNodePtr p, NSString *k) {
+    xmlChar *v = xmlGetProp(p, BAD_CAST k.UTF8String);
+    NSString *s = S(v);
+    xmlFree(v);
+    return s;
+}
+void set(xmlNodePtr p, NSString *k, NSString *v) {
+    xmlSetProp(p, BAD_CAST k.UTF8String, BAD_CAST v.UTF8String);
+}
+NSString *contents(xmlNodePtr p) {
+    xmlChar *v = xmlNodeGetContent(p);
+    NSString *s = S(v);
+    xmlFree(v);
+    return s;
+}
+xmlNodePtr nextElement(xmlNodePtr p, xmlNodePtr stop) {
+    if (p->children && p->type == XML_ELEMENT_NODE)
+        p = p->children;
+    else {
+        while (p && p != stop && !p->next)
+            p = p->parent;
+        if (!p || p == stop)
+            return NULL;
+        p = p->next;
+    }
+    while (p && p->type != XML_ELEMENT_NODE) {
+        while (p && p != stop && !p->next)
+            p = p->parent;
+        if (!p || p == stop)
+            return NULL;
+        p = p->next;
+    }
+    return p;
+}
+xmlNodePtr elementStart(xmlNodePtr n) {
+    while (n && n->type != XML_ELEMENT_NODE)
+        n = n->next;
+    return n;
+}
+xmlNodePtr first(xmlNodePtr p, NSString *n) {
+    FOR_ELEMENTS (q, p)
+        if (!xmlStrcasecmp(q->name, BAD_CAST n.UTF8String))
+            return q;
+    return NULL;
+}
+NSString *esc(NSString *s) {
+    if (!s.length)
+        return @"";
+    static NSCharacterSet *special;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        special = [NSCharacterSet characterSetWithCharactersInString:@"&<>\"'"];
+    });
+    NSRange match = [s rangeOfCharacterFromSet:special];
+    if (!match.length)
+        return s;
+    NSMutableString *out = [NSMutableString stringWithCapacity:s.length];
+    NSUInteger offset = 0;
+    while (match.length) {
+        if (match.location > offset)
+            [out appendString:[s substringWithRange:NSMakeRange(offset, match.location - offset)]];
+        switch ([s characterAtIndex:match.location]) {
+        case '&':
+            [out appendString:@"&amp;"];
+            break;
+        case '<':
+            [out appendString:@"&lt;"];
+            break;
+        case '>':
+            [out appendString:@"&gt;"];
+            break;
+        case '"':
+            [out appendString:@"&quot;"];
+            break;
+        default:
+            [out appendString:@"&apos;"];
+            break;
+        }
+        offset = NSMaxRange(match);
+        match = [s rangeOfCharacterFromSet:special options:0 range:NSMakeRange(offset, s.length - offset)];
+    }
+    if (offset < s.length)
+        [out appendString:[s substringFromIndex:offset]];
+    return out;
+}
+void fail(NSString *s) {
+    @throw [NSException exceptionWithName:@"BookConversionError" reason:s userInfo:nil];
+}
+void writeData(NSData *d, NSURL *u) {
+    NSError *e = nil;
+    if (!d || ![d writeToURL:u options:NSDataWritingAtomic error:&e])
+        fail([NSString stringWithFormat:FolioString(@"file.write"), u.lastPathComponent,
+                                        e.localizedDescription ?: FolioString(@"file.empty")]);
+}
+void writeText(NSString *s, NSURL *u) { writeData([s dataUsingEncoding:NSUTF8StringEncoding], u); }
+NSURL *child(NSURL *u, NSString *n) { return [u URLByAppendingPathComponent:n]; }
+NSString *lname(NSString *s) { return s.lowercaseString; }
+NSString *key(NSURL *u) { return u.URLByStandardizingPath.URLByResolvingSymlinksInPath.path; }
+void mkdirp(NSURL *u) {
+    NSError *e = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:u
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:&e])
+        fail(e.localizedDescription);
+}
+BOOL extBook(NSURL *u) {
+    return [@[ @"html", @"htm", @"xhtml", @"xht" ] containsObject:u.pathExtension.lowercaseString];
+}
+NSDictionary *mimes(void) {
+    static NSDictionary *types;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        types = @{
+            @"jpg" : @"image/jpeg",
+            @"jpeg" : @"image/jpeg",
+            @"png" : @"image/png",
+            @"gif" : @"image/gif",
+            @"svg" : @"image/svg+xml",
+            @"webp" : @"image/webp",
+            @"avif" : @"image/avif",
+            @"css" : @"text/css",
+            @"otf" : @"font/otf",
+            @"ttf" : @"font/ttf",
+            @"woff" : @"font/woff",
+            @"woff2" : @"font/woff2"
+        };
+    });
+    return types;
+}
+NSString *fmt(NSString *s, NSString *a) { return [NSString stringWithFormat:s, a]; }
+xmlDocPtr parseHTML(NSData *d, NSURL *u) {
+    if (!d.length || d.length > FolioHTMLLimit)
+        fail(fmt(FolioString(@"html.size"), u.lastPathComponent));
+    if (![d isKindOfClass:NSData.class])
+        fail(FolioString(@"html.read"));
+    const char *url = u.absoluteString.UTF8String;
+    int options = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_COMPACT;
+    // XML mode retains namespaces and case in valid XHTML / inline SVG.
+    xmlDocPtr x = xmlReadMemory(d.bytes, (int)d.length, url, NULL, options);
+    if (x) {
+        xmlNodePtr root = xmlDocGetRootElement(x);
+        if (root && [tag(root) isEqual:@"html"] && !x->extSubset &&
+            (!x->intSubset || !x->intSubset->children))
+            return x;
+        xmlFreeDoc(x);
+    }
+    NSString *utf = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    NSString *head = [[NSString alloc] initWithData:[d subdataWithRange:NSMakeRange(0, MIN(d.length, 8192))]
+                                           encoding:NSISOLatin1StringEncoding]
+                         ?: @"";
+    NSString *encoding =
+        utf ? @"UTF-8"
+            : ([head rangeOfString:@"charset" options:NSCaseInsensitiveSearch].location != NSNotFound
+                   ? nil
+                   : @"windows-1251");
+    x = htmlReadMemory(d.bytes, (int)d.length, url, encoding.UTF8String,
+                       HTML_PARSE_RECOVER | HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING);
+    if (!x || !xmlDocGetRootElement(x))
+        fail(fmt(FolioString(@"html.parse"), u.lastPathComponent));
+    return x;
+}
+NSDictionary *metaFrom(xmlDocPtr d) {
+    xmlNodePtr root = xmlDocGetRootElement(d);
+    NSMutableDictionary *m = [NSMutableDictionary dictionary];
+    xmlNodePtr t = first(root, @"title");
+    if (t)
+        m[@"title"] = trim(contents(t));
+    NSString *l = get(root, @"lang");
+    if (l.length)
+        m[@"language"] = l;
+    xmlNodePtr head = first(root, @"head");
+    FOR_ELEMENTS (n, head ? head->children : NULL) {
+        if (![tag(n) isEqual:@"meta"])
+            continue;
+        NSString *f = lname(get(n, @"name")), *val = trim(get(n, @"content"));
+        if (!val.length)
+            continue;
+        for (NSString *k in @[ @"author", @"description", @"publisher", @"language", @"title" ]) {
+            if ([f isEqual:k] ||
+                [f isEqual:[@"dc." stringByAppendingString:([k isEqual:@"author"] ? @"creator" : k)]])
+                m[k] = val;
+        }
+    }
+    xmlNodePtr byline = NULL, front = NULL;
+    FOR_ELEMENTS (z, root) {
+        NSString *i = get(z, @"id").lowercaseString, *cl = get(z, @"class").lowercaseString;
+        if (!front &&
+            ([i isEqual:@"preface"] ||
+             [cl rangeOfString:@"(^|\\s)preface($|\\s)" options:NSRegularExpressionSearch].location !=
+                 NSNotFound)) {
+            front = z;
+            break;
+        }
+    }
+    FOR_ELEMENTS (z, front ? front->children : root) {
+        NSString *cl = get(z, @"class").lowercaseString;
+        if ([cl rangeOfString:@"(^|\\s)byline($|\\s)" options:NSRegularExpressionSearch].location !=
+            NSNotFound) {
+            byline = z;
+            break;
+        }
+    }
+    if (front || byline) {
+        xmlNodePtr h = first(front ? front->children : root, @"h1");
+        if (h && trim(contents(h)).length)
+            m[@"title"] = trim(contents(h));
+        NSMutableOrderedSet *authors = [NSMutableOrderedSet orderedSet];
+        FOR_ELEMENTS (z, byline ? byline->children : (front ? front->children : root)) {
+            if ([[get(z, @"rel").lowercaseString
+                    componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                    containsObject:@"author"]) {
+                NSString *a = trim(contents(z));
+                if (a.length)
+                    [authors addObject:a];
+            }
+        }
+        if (!authors.count && byline) {
+            NSString *a = trim(contents(byline));
+            if ([a.lowercaseString hasPrefix:@"by "])
+                a = trim([a substringFromIndex:3]);
+            if (a.length)
+                [authors addObject:a];
+        }
+        if (authors.count)
+            m[@"author"] = [authors.array componentsJoinedByString:@", "];
+        if (![m[@"author"] length] && h && t) {
+            NSString *stem = [m[@"title"] stringByAppendingString:@" - "], *full = trim(contents(t));
+            if ([full hasPrefix:stem])
+                m[@"author"] = trim(
+                    [[[full substringFromIndex:stem.length] componentsSeparatedByString:@" - "] firstObject]);
+        }
+    }
+    return m;
+}

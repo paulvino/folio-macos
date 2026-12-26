@@ -1,0 +1,36 @@
+Folio – Components / Компоненты
+
+Folio by paulvino, developed with AI assistance.
+Автор Folio – paulvino. Приложение разработано с помощью ИИ.
+MIT covers original Folio contributions only. The license text follows below.
+MIT распространяется только на собственные материалы Folio.
+
+Folio generates its reading styles, geometric icon and single-pixel
+placeholder without book assets. Synthetic QA artwork is test-only.
+Стили чтения, значок и одноцветная заглушка созданы для Folio.
+Синтетическая обложка используется только в тестах.
+
+Sparkle 2.11.1 – bundled framework and helpers. See Sparkle-LICENSE.txt
+in this directory for the complete SDK notice and external licenses.
+Вложенные компоненты Sparkle поставляются с полным текстом лицензий SDK.
+
+Keep the complete Sparkle notice, including bsdiff, sais-lite,
+Ed25519 and SUSignatureVerifier.m. Each retains its own terms.
+
+System components / Системные компоненты
+
+libxml2 – Daniel Veillard and contributors
+zlib – Jean-loup Gailly and Mark Adler
+libcurl – Daniel Stenberg and contributors
+Info-ZIP – system zip command used for HTML export (zip -L)
+
+macOS provides these components, Apple frameworks and runtime libraries.
+Folio links the libraries dynamically and invokes /usr/bin/zip separately. See the system license notices for
+the installed versions. Лицензии системных компонентов зависят от версии macOS.
+https://gitlab.gnome.org/GNOME/libxml2/-/blob/master/Copyright
+https://zlib.net/zlib_license.html
+https://curl.se/docs/copyright.html
+
+Third-party components and user books, styles, fonts and images retain
+their own terms. No rights to those materials are granted by Folio.
+Сторонние компоненты и материалы книг сохраняют свои условия использования.

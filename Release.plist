@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>PublicAuthor</key><string>paulvino</string>
+    <key>Updates</key><dict>
+        <key>Repository</key><string></string>
+        <key>PublicKey</key><string></string>
+        <key>ArchitectureKey</key><string></string>
+        <key>HighestBuild</key><integer>18</integer>
+        <key>QAApproved</key><false/>
+    </dict>
+    <key>Beta</key><dict>
+        <key>Repository</key><string>paulvino/folio-macos</string>
+        <key>PublicKey</key><string>2CKBwlEfrnaDpWydlg7BVLyb3eYY7mBmylI1XF1Fckk=</string>
+        <key>ArchitectureKey</key><string>BAJ5wt93mjldmvter2py1Y7BXV183/7RHRTf+Hof4d+JFFjC6mYJ+A1/rqiwJNSBKX7g+E4dUI5+3q4YieMcrc4=</string>
+        <key>QAApproved</key><true/>
+        <key>RightsApproved</key><true/>
+    </dict>
+    <key>Links</key><dict/>
+    <key>Feedback</key><dict>
+        <key>Repository</key><string></string>
+        <key>BugURL</key><string></string>
+        <key>FeatureURL</key><string></string>
+        <key>RelayURL</key><string></string>
+        <key>Enabled</key><false/>
+    </dict>
+    <!-- No runtime donation integration. Keep README and Sponsor disabled together. -->
+    <key>Donations</key><dict>
+        <key>Enabled</key><false/>
+        <key>Provider</key><string></string>
+        <key>URL</key><string></string>
+        <key>Account</key><string></string>
+        <key>ReadmeEnabled</key><false/>
+        <key>SponsorEnabled</key><false/>
+    </dict>
+</dict></plist>

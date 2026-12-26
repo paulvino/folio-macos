@@ -1,0 +1,58 @@
+#import "Localization.h"
+#import <Cocoa/Cocoa.h>
+#import "Diagnostics.h"
+static const NSUInteger FolioImageEdge = 1200;
+@interface FolioImageJob : NSObject
+@property(atomic, readonly) BOOL cancelled, retryAvailable;
+- (void)cancel;
+- (void)discardAfterCompletion;
+- (void)resetCancellationAfterCompletion;
+@end
+@interface FolioExportOptions : NSObject
+@property(copy) NSDictionary<NSString *, NSString *> *metadata;
+@property BOOL network, allowPlaceholders;
+@property NSURL *replacementDirectory;
++ (instancetype)optionsFromDictionary:(NSDictionary *)values;
+@end
+@interface FolioPicture : NSObject
+@property NSURL *url;
+@property NSUInteger width, height;
+@property BOOL recommended;
+- (NSImage *)thumbnail;
+@end
+// Snapshot for a review sheet. No URL paths, localized control text or mutable job state.
+@interface FolioMissingImage : NSObject
+@property NSUInteger slot;
+@property NSInteger httpStatus;
+@property(copy) NSString *host, *reasonKey;
+- (NSString *)reasonText;
+@end
+@interface FolioImageReview : NSObject
+@property NSUInteger total, pending, skipped;
+@property BOOL retryAvailable;
+@property(copy) NSArray<FolioMissingImage *> *missing;
+- (NSArray<NSString *> *)localizedLines;
+@end
+@interface BookEngine : NSObject
+@property(nonatomic, strong) FolioLog *journal;
+@property BOOL previewOnly;
+@property(readonly) NSData *preparedArchive;
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log;
+@property(nonatomic, copy) BOOL (^reviewImages)(FolioImageReview *review);
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op;
+@property(nonatomic, copy) void (^progress)(FolioProgress event);
+@property(nonatomic, strong) FolioImageJob *imageJob;
++ (NSDictionary *)suggestMetadata:(NSURL *)input;
+- (void)reuseDownloads:(FolioImageJob *)previous;
+- (NSArray<FolioPicture *> *)preparePictures:(NSURL *)input options:(FolioExportOptions *)options
+                                      error:(NSError **)error;
+- (NSArray<NSString *> *)exportBook:(NSURL *)input
+                                 to:(NSURL *)output
+                            options:(FolioExportOptions *)options
+                              cover:(NSURL *)cover
+                              error:(NSError **)error;
+- (NSArray<NSString *> *)convert:(NSURL *)input
+                              to:(NSURL *)output
+                        metadata:(NSDictionary *)meta
+                           cover:(NSURL *)cover;
+@end

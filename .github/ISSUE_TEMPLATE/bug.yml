@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a problem with Folio
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Use synthetic examples. Omit books, screenshots,
+        names, links, paths and secrets. Skip fields already covered by your report.
+  - type: input
+    id: version
+    attributes:
+      label: Folio version and build
+      description: See Folio → About Folio.
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: macOS version and Apple Silicon or Intel.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include UI language, AO3 HTML or EPUB 2/3, offline setting, image retries, cover source and final byte count if relevant.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+  - type: textarea
+    id: report
+    attributes:
+      label: Sanitized Folio report (optional)
+      description: Review the text before pasting. No attachments needed.
+      render: text

@@ -1,0 +1,305 @@
+// Standalone AppKit smoke test. Run with CFFIXED_USER_HOME set to a new temporary directory.
+#import "AppController.h"
+#ifndef FOLIO_FEEDBACK_TEST
+#error UI tests require the mock transport
+#endif
+#import "MockRelay.h"
+#import "CoverGallery.h"
+@interface Controller (Smoke)
+- (void)load:(NSURL *)url;
+- (BOOL)useCover:(NSURL *)url;
+- (void)unassign:(id)sender;
+- (void)clearCover:(id)sender;
+- (void)resetInput:(id)sender;
+- (BOOL)updaterShouldRelaunchApplication:(id)sender;
+- (void)setWorking:(BOOL)busy;
+- (void)runExport:(NSURL *)source to:(NSURL *)dest cover:(NSURL *)cover
+          options:(FolioExportOptions *)options job:(FolioImageJob *)job;
+- (FolioExportOptions *)exportOptions;
+- (void)showReport:(NSArray *)lines retry:(BOOL)retry completion:(void (^)(NSModalResponse))completion;
+- (void)alert:(NSString *)title text:(NSString *)msg operation:(NSUUID *)identifier;
+- (void)history:(id)sender;
+@end
+static NSView *findView(NSView *view, NSString *title) {
+    if (title && [view isKindOfClass:NSButton.class] && [[(NSButton *)view title] isEqual:title])
+        return view;
+    if (!title && [view isKindOfClass:NSTextView.class] && ![(NSTextView *)view isFieldEditor])
+        return view;
+    for (NSView *child in view.subviews) {
+        NSView *match = findView(child, title);
+        if (match)
+            return match;
+    }
+    return nil;
+}
+static NSView *waitFor(NSWindow *parent, NSString *title) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (deadline.timeIntervalSinceNow > 0) {
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        NSView *view = findView(parent.attachedSheet.contentView, title);
+        if (view)
+            return view;
+    }
+    NSLog(@"Sheet timed out %@ %@", title, parent.attachedSheet.contentView);
+    exit(2);
+}
+static void settle(void) {
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+}
+// Only the synthetic view, never the desktop or a system panel.
+static void capture(NSView *view, NSString *name) {
+    settle();
+    [view displayIfNeeded];
+    NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    // The titlebar and system backdrop are outside the captured view.
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    [NSColor.whiteColor setFill];
+    NSRectFillUsingOperation(NSMakeRect(0, 0, bitmap.pixelsWide, bitmap.pixelsHigh), NSCompositingOperationDestinationOver);
+    [NSGraphicsContext restoreGraphicsState];
+    NSString *path = [NSString stringWithFormat:@"build/screens/%@-%@.png", FolioLanguage(), name];
+    assert([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES]);
+}
+static BOOL containsLabel(NSView *view, NSString *value) {
+    if ([view isKindOfClass:NSTextField.class] && [[(NSTextField *)view stringValue] containsString:value])
+        return YES;
+    for (NSView *child in view.subviews)
+        if (containsLabel(child, value))
+            return YES;
+    return NO;
+}
+static void closeSheet(NSWindow *win) {
+    [(NSButton *)waitFor(win,FolioString(@"action.close")) performClick:nil];
+    settle();
+}
+int main(void) {
+    @autoreleasepool {
+        NSString *domain = NSBundle.mainBundle.bundleIdentifier;
+        if (!getenv("CFFIXED_USER_HOME") || ![domain hasPrefix:@"app.folio.uitest."])
+            return 3;
+        BOOL ru = [@(getenv("EXPECTED_UI")) isEqual:@"ru"];
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        [defaults registerDefaults:@{@"FolioUILanguage":@"ru"}];
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        Controller *controller = [Controller new];
+        [controller applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+        NSWindow *win = [controller valueForKey:@"win"];
+        assert([FolioLanguage() isEqual:ru ? @"ru" : @"en"]);
+        assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
+        assert(findView(win.contentView, ru ? @"Сохранить EPUB…" : @"Save EPUB…"));
+        NSPopUpButton *book = [controller valueForKey:@"lang"];
+        assert([book.selectedItem.representedObject isEqual:@"en"]);
+        assert([[book itemAtIndex:1].title isEqual:ru ? @"Русский" : @"Russian"]);
+        NSMenu *app = [NSApp.mainMenu itemAtIndex:0].submenu;
+        NSMenu *languages = [app itemWithTitle:FolioString(@"menu.language")].submenu;
+        assert([app itemWithTitle:FolioString(@"updates.check")]);
+        assert([app itemWithTitle:FolioString(@"updates.auto")]);
+        assert([app itemWithTitle:FolioString(@"updates.download")]);
+        assert([[languages itemAtIndex:0].title isEqual:@"English"]);
+        assert([[languages itemAtIndex:1].title isEqual:@"Русский"]);
+        assert([languages itemAtIndex:ru].state == NSControlStateValueOn);
+        assert([[app itemAtIndex:0].title isEqual:ru ? @"О Folio" : @"About Folio"]);
+        assert([FolioProgressText((FolioProgress){FolioRenderPart,2,9}) isEqual:
+            ru ? @"Обрабатываю часть 2 из 9…" : @"Processing part 2 of 9…"]);
+        NSMenu *help = NSApp.helpMenu;
+        for (NSString *key in @[@"feedback.bug", @"feedback.feature"]) {
+            [help update];
+            [help performActionForItemAtIndex:[help indexOfItemWithTitle:FolioString(key)]];
+            waitFor(win,FolioString(@"feedback.copy"));
+            waitFor(win,FolioString(@"feedback.save"));
+            NSString *body = [(NSTextView *)waitFor(win,nil) string];
+            assert([body hasPrefix:[key isEqual:@"feedback.bug"] ? @"Folio " : @"Scenario:"]);
+            assert(!findView(win.attachedSheet.contentView,FolioString(@"feedback.include")));
+            assert(findView(win.attachedSheet.contentView,FolioString(@"feedback.send")).hidden == !ru);
+            assert(findView(win.attachedSheet.contentView,FolioString(@"feedback.form")).hidden == !ru);
+            [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
+            settle();
+        }
+        capture(win.contentView, @"main");
+        [app update];
+        [app performActionForItemAtIndex:0];
+        waitFor(win, FolioString(@"action.close"));
+        NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+        NSString *version = [NSString stringWithFormat:FolioString(@"about.version"),
+            info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]];
+        assert(containsLabel(win.attachedSheet.contentView, version));
+        assert([[(NSTextView *)waitFor(win,nil) string] containsString:@"Daniel Veillard"]);
+        capture(win.attachedSheet.contentView, @"about");
+        assert([waitFor(win,nil) visibleRect].origin.y < 1);
+        closeSheet(win);
+        FolioPicture *picture = [FolioPicture new];
+        picture.width = 480;
+        picture.height = 720;
+        picture.recommended = YES;
+        picture.url = [NSURL fileURLWithPath:@"build/synthetic.png"];
+        CoverGallery *gallery = [CoverGallery new];
+        [gallery showPictures:@[picture] on:win completion:^(FolioPicture *p, BOOL browse) {}];
+        waitFor(win, ru ? @"Сделать обложкой" : @"Use as Cover");
+        capture(win.attachedSheet.contentView, @"gallery");
+        closeSheet(win);
+        __block BOOL retried = NO;
+        FolioMissingImage *image = [FolioMissingImage new];
+        image.slot = 2;
+        image.host = @"images.invalid";
+        image.reasonKey = @"download.timeout";
+        FolioImageReview *review = [FolioImageReview new];
+        review.total = 2;
+        review.missing = @[image];
+        assert([review.localizedLines.lastObject containsString:ru ? @"истекло время загрузки" : @"download timed out"]);
+        [controller showReport:review.localizedLines
+            retry:YES completion:^(NSModalResponse result) { retried = result == NSAlertSecondButtonReturn; }];
+        NSButton *retry = (NSButton *)waitFor(win, ru ? @"Повторить недостающие" : @"Retry Missing Images");
+        capture(win.attachedSheet.contentView, @"retry");
+        [retry performClick:nil];
+        settle();
+        assert(retried);
+        FolioLog *failed = [FolioLog new];
+        [failed stage:FParse];
+        [failed finish:FError];
+        FolioLog *later = [FolioLog new];
+        [later stage:FExport];
+        [later finish:FSuccess];
+        [controller alert:FolioString(@"input.ao3") text:@"книга X https://private.invalid/key" operation:failed.identifier];
+        waitFor(win,FolioString(@"action.ok"));
+        capture(win.attachedSheet.contentView, @"error");
+        [(NSButton *)waitFor(win,FolioString(@"feedback.bug")) performClick:nil];
+        NSButton *toggle = (NSButton *)waitFor(win,FolioString(@"feedback.include"));
+        NSTextView *preview = (NSTextView *)waitFor(win,nil);
+        assert(![preview.string containsString:@"Operation "]);
+        [toggle performClick:nil];
+        assert([preview.string containsString:@"Operation 1, result 5"]);
+        assert(![preview.string containsString:@"книга X"] && ![preview.string containsString:@"private.invalid"]);
+        assert(requests == 0);
+        if (ru) {
+            NSView *box = toggle.superview;
+            for (NSView *child in box.subviews) {
+                if ([child isKindOfClass:NSTextField.class] && [(NSTextField *)child isEditable]) {
+                    NSTextField *field = (NSTextField *)child;
+                    field.stringValue = @"Пример";
+                    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:field];
+                }
+            }
+            assert([preview.string containsString:@"Пример"]);
+            assert(containsLabel(win.attachedSheet.contentView,@"test/folio"));
+            expectedBody = [preview.string copy];
+            kind = @"bug";
+            issues = [NSMutableDictionary dictionary];
+            statusCode = 503;
+            [(NSButton *)waitFor(win,FolioString(@"feedback.send")) performClick:nil];
+            NSButton *retryButton = (NSButton *)waitFor(win,FolioString(@"feedback.retry"));
+            assert(requests == 1 && issues.count == 0);
+            assert([(NSButton *)waitFor(win,FolioString(@"feedback.form")) isEnabled]);
+            assert([(NSButton *)waitFor(win,FolioString(@"feedback.copy")) isEnabled]);
+            assert([(NSButton *)waitFor(win,FolioString(@"feedback.save")) isEnabled]);
+            capture(win.attachedSheet.contentView, @"feedback");
+            statusCode = 201;
+            [retryButton performClick:nil];
+            waitFor(win,FolioString(@"feedback.open"));
+            assert(containsLabel(win.attachedSheet.contentView,issueLink));
+            assert(requests == 2 && issues.count == 1);
+            closeSheet(win);
+            puts("AppKit mock: consent, private error excluded, preview = sent, 503 fallback, retry #42 OK");
+        } else {
+            capture(win.attachedSheet.contentView, @"feedback");
+            [toggle performClick:nil];
+            assert(![preview.string containsString:@"Operation "]);
+            [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
+            settle();
+        }
+        [controller alert:FolioString(@"input.ao3") text:FolioString(@"ao3.instructions") operation:failed.identifier];
+        [(NSButton *)waitFor(win, ru ? @"Диагностика…" : @"Diagnostics…") performClick:nil];
+        waitFor(win, ru ? @"Экспорт…" : @"Export…");
+        waitFor(win, ru ? @"Скопировать" : @"Copy");
+        NSString *summary = [(NSTextView *)waitFor(win,nil) string];
+        if (![summary containsString:failed.identifier.UUIDString] || [summary containsString:FolioString(@"ao3.instructions")])
+            return 4;
+        [(NSButton *)waitFor(win, ru ? @"Закрыть" : @"Close") performClick:nil];
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
+        [controller history:nil];
+        waitFor(win, ru ? @"Очистить историю…" : @"Clear History…");
+        if (![[(NSTextView *)waitFor(win,nil) string] containsString:later.identifier.UUIDString])
+            return 5;
+        capture(win.attachedSheet.contentView, @"history");
+        closeSheet(win);
+        NSTextField *title = [controller valueForKey:@"fields"][@"title"];
+        title.stringValue = @"Synthetic title";
+        [book selectItemAtIndex:ru ? 1 : 0];
+        NSButton *network = [controller valueForKey:@"network"];
+        network.state = NSControlStateValueOff;
+        FolioExportOptions *before = [controller exportOptions];
+        [languages update];
+        [languages performActionForItemAtIndex:!ru];
+        assert([FolioLanguage() isEqual:ru ? @"en" : @"ru"]);
+        assert(findView(win.contentView, ru ? @"Save EPUB…" : @"Сохранить EPUB…"));
+        assert([title.stringValue isEqual:@"Synthetic title"]);
+        assert([book.selectedItem.representedObject isEqual:ru ? @"ru" : @"en"]);
+        assert([book.title isEqual:ru ? @"Russian" : @"Английский"]);
+        FolioExportOptions *after = [controller exportOptions];
+        assert([after.metadata isEqual:before.metadata]);
+        assert(!after.network);
+        NSURL *source = [NSURL fileURLWithPath:@"build/synthetic.html"];
+        NSURL *dest = [NSURL fileURLWithPath:[NSString stringWithFormat:@"build/%@.epub", FolioLanguage()]];
+        BookEngine *engine = [BookEngine new];
+        NSError *error = nil;
+        NSArray *warnings = [engine exportBook:source to:dest options:after cover:nil error:&error];
+        assert(warnings && !error);
+        assert([[warnings componentsJoinedByString:@" "] containsString:
+            ru ? @"Images skipped" : @"Пропущено изображений"]);
+        [engine.imageJob discardAfterCompletion];
+        dest = [NSURL fileURLWithPath:@"build/limit.epub"];
+        [controller load:dest];
+        assert([controller useCover:picture.url]);
+        NSImageView *thumbnail = [controller valueForKey:@"coverPreview"];
+        NSImage *chosen = thumbnail.image;
+        for (int i=0; i<10 && ![[controller valueForKey:@"metadataReady"] boolValue]; i++) settle();
+        assert([controller valueForKey:@"publication"] && network.hidden && !book.enabled);
+        assert(chosen && chosen == thumbnail.image && [[controller valueForKey:@"cover"] isEqual:picture.url]);
+        assert(!title.enabled && [title.stringValue isEqual:@"Synthetic title"]);
+        capture(win.contentView, @"publication");
+        NSURL *copy = [NSURL fileURLWithPath:[NSString stringWithFormat:@"build/test-%@.epub",NSUUID.UUID.UUIDString]];
+        [controller setWorking:YES];
+        FolioImageJob *job = [controller valueForKey:@"prepared"];
+        [controller setValue:job forKey:@"job"];
+        [controller runExport:dest to:copy cover:picture.url options:[controller exportOptions] job:job];
+        assert([controller applicationShouldTerminate:NSApp] == NSTerminateCancel);
+        assert(![controller updaterShouldRelaunchApplication:nil] && !job.cancelled);
+        assert(chosen == thumbnail.image && [[controller valueForKey:@"cover"] isEqual:picture.url]);
+        NSButton *accept = (NSButton *)waitFor(win,FolioString(@"budget.save"));
+        assert([controller applicationShouldTerminate:NSApp] == NSTerminateCancel);
+        assert(![controller updaterShouldRelaunchApplication:nil]);
+        capture(win.attachedSheet.contentView, @"budget");
+        [accept performClick:nil];
+        for (int i=0; i<10 && [[controller valueForKey:@"busy"] boolValue]; i++) settle();
+        assert([[controller valueForKey:@"last"] isEqual:copy] && chosen == thumbnail.image);
+        assert(![controller updaterShouldRelaunchApplication:nil]);
+        NSUInteger bytes = [[[NSFileManager defaultManager] attributesOfItemAtPath:copy.path error:nil] fileSize];
+        assert(bytes > 0 && bytes < 23999999);
+        printf("AppKit closed EPUB after cover replacement: %lu bytes\n", (unsigned long)bytes);
+        printf("Sparkle restart blocked during export, confirmation and with selected cover. Export saved.\n");
+        [controller unassign:nil];
+        assert(!thumbnail.image && [[controller valueForKey:@"removeCover"] boolValue]);
+        [controller clearCover:nil];
+        assert(!thumbnail.image && ![[controller valueForKey:@"removeCover"] boolValue]);
+        [controller load:copy];
+        for (int i=0; i<10 && ![[controller valueForKey:@"metadataReady"] boolValue]; i++) settle();
+        assert([[controller valueForKey:@"pictures"] count] == 2 && thumbnail.image);
+        assert([controller valueForKey:@"cover"] == nil);
+        [(NSButton *)[controller valueForKey:@"galleryButton"] performClick:nil];
+        waitFor(win,FolioString(@"action.close"));
+        closeSheet(win);
+        assert(thumbnail.image);
+        [controller resetInput:nil];
+        assert(!network.hidden && book.enabled && title.enabled);
+        assert(network.state == NSControlStateValueOff);
+        assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
+        assert([[defaults persistentDomainForName:domain][@"FolioUILanguage"] isEqual:FolioLanguage()]);
+        if (ru)
+            [defaults removePersistentDomainForName:domain];
+        [defaults synchronize];
+        printf("AppKit %s: main, About, gallery, retry, error, history, live switch, EPUB save/reopen, gallery and cover state OK\n", ru ? "RU":"EN");
+    }
+    return 0;
+}

@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement to Folio
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. No book, screenshot or diagnostics needed.
+        Omit names, paths, links and secrets. Skip the second field if your proposal covers both.
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Scenario
+      description: Which step in AO3 HTML conversion or EPUB editing would change? You can paste your full Folio proposal here.
+    validations:
+      required: true
+  - type: textarea
+    id: effect
+    attributes:
+      label: Desired effect

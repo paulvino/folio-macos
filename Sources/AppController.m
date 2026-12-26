@@ -1,0 +1,1392 @@
+#import "Feedback.h"
+#import "Publication.h"
+#import "EnginePrivate.h"
+#import "CoverGallery.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+static NSColor *blue(void) { return [NSColor colorWithRed:.31 green:.60 blue:.85 alpha:1]; }
+static NSColor *ink(void) { return [NSColor colorWithRed:.12 green:.18 blue:.24 alpha:1]; }
+@class Controller;
+@interface Paper : NSView
+@end
+@implementation Paper
+- (BOOL)isFlipped {
+    return YES;
+}
+@end
+@interface DropCard : Paper
+@property(copy) void (^dropped)(NSURL *);
+@end
+@implementation DropCard
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)s {
+    return ([s.draggingPasteboard canReadObjectForClasses:@[ NSURL.class ]
+                                                  options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}])
+               ? NSDragOperationCopy
+               : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)s {
+    NSArray *a = [s.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                     options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    if (a.count != 1)
+        return NO;
+    if (self.dropped)
+        self.dropped(a.firstObject);
+    return YES;
+}
+@end
+static NSTextField *label(NSView *v, NSString *s, CGFloat size, CGFloat weight, NSRect f) {
+    NSTextField *l = [NSTextField labelWithString:FolioString(s)];
+    l.identifier = s;
+    l.frame = f;
+    l.font = [NSFont systemFontOfSize:size weight:weight];
+    l.textColor = ink();
+    l.lineBreakMode = NSLineBreakByTruncatingTail;
+    [v addSubview:l];
+    return l;
+}
+static NSButton *button(NSView *v, NSString *s, id target, SEL action, NSRect f) {
+    NSButton *b = [NSButton buttonWithTitle:FolioString(s) target:target action:action];
+    b.identifier = s;
+    b.frame = f;
+    b.bezelStyle = NSBezelStyleRounded;
+    b.controlSize = NSControlSizeRegular;
+    [v addSubview:b];
+    return b;
+}
+static NSTextField *field(NSView *v, NSString *name, CGFloat x, CGFloat y, CGFloat w) {
+    label(v, name, 12, NSFontWeightSemibold, NSMakeRect(x, y, w, 18));
+    NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y + 21, w, 27)];
+    f.font = [NSFont systemFontOfSize:14];
+    f.lineBreakMode = NSLineBreakByTruncatingTail;
+    f.bezelStyle = NSTextFieldRoundedBezel;
+    f.focusRingType = NSFocusRingTypeExterior;
+    f.identifier = name;
+    [f setAccessibilityLabel:FolioString(name)];
+    [v addSubview:f];
+    return f;
+}
+static void refreshLabels(NSView *parent) {
+    for (NSView *view in parent.subviews) {
+        if ([view isKindOfClass:Paper.class])
+            refreshLabels(view);
+        else if (view.identifier && [view isKindOfClass:NSTextField.class]) {
+            NSTextField *field = (NSTextField *)view;
+            if (field.editable)
+                field.accessibilityLabel = FolioString(view.identifier);
+            else
+                field.stringValue = FolioString(view.identifier);
+        } else if (view.identifier && [view isKindOfClass:NSButton.class])
+            [(NSButton *)view setTitle:FolioString(view.identifier)];
+    }
+}
+
+static void paint(NSView *v, NSColor *c, CGFloat radius) {
+    v.wantsLayer = YES;
+    v.layer.backgroundColor = c.CGColor;
+    v.layer.cornerRadius = radius;
+}
+#import "AppController.h"
+#import <Sparkle/Sparkle.h>
+#import "UpdateBuild.h"
+#import <Security/Security.h>
+@interface Controller () <SPUUpdaterDelegate>
+#ifdef FOLIO_UPDATE_TEST
+@property(strong) SPUUpdater *testUpdater;
+#endif
+@property(strong) SPUStandardUpdaterController *updates;
+@property(strong) NSWindow *win;
+@property(strong) NSImageView *coverPreview;
+@property(strong) NSURL *input, *cover, *last;
+@property(strong) NSTextField *path, *coverLabel, *status;
+@property(strong) NSDictionary<NSString *, NSTextField *> *fields;
+@property(strong) NSButton *convert, *choose, *selectCover, *clear, *reveal;
+@property NSOperationQueue *metadataQueue;
+@property BOOL busy, scanning, metadataReady;
+@property FolioImageJob *prepared, *coverOwner;
+@property NSArray<FolioPicture *> *pictures;
+@property NSButton *galleryButton, *noCover;
+@property Publication *publication;
+@property BOOL epubInput, removeCover;
+@property NSUInteger loadSeq, exportSeq;
+@property(strong) NSProgressIndicator *conversionProgress;
+@property(strong) NSPopUpButton *lang;
+@property(strong) NSButton *clearInput, *network, *replacementButton, *cancelExport;
+@property(strong) NSURL *replacementDir;
+@property(strong) FolioImageJob *job;
+@property NSTextField *networkHint;
+@property NSSize selectedSize;
+@property BOOL closeWhenDone, writeAccepted;
+@end
+static NSScrollView *reportView(NSString *value) {
+    NSScrollView *scroll = NSTextView.scrollableTextView;
+    scroll.frame = NSMakeRect(0, 0, 410, 220);
+    scroll.borderType = NSBezelBorder;
+    NSTextView *text = scroll.documentView;
+    text.editable = NO;
+    text.selectable = YES;
+    text.richText = NO;
+    text.font = [NSFont systemFontOfSize:12];
+    text.textContainerInset = NSMakeSize(4, 6);
+    text.string = value;
+    [text setSelectedRange:NSMakeRange(0, 0)];
+    [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
+    [text scrollRangeToVisible:NSMakeRange(0, 0)];
+    return scroll;
+}
+@interface FeedbackSheet : NSObject <NSTextFieldDelegate>
+@end
+@implementation FeedbackSheet {
+    NSDictionary *_config;
+    BOOL _feature;
+    NSString *_summary;
+    NSMutableArray<NSTextField *> *_fields;
+    NSButton *_include, *_send, *_copyButton, *_save, *_manual;
+    NSTextView *_preview;
+    NSTextField *_status;
+    FolioFeedback *_draft;
+    NSAlert *_alert;
+    NSURL *_issue;
+}
+- (void)controlTextDidChange:(NSNotification *)note { [self update:nil]; }
+- (void)update:(id)sender {
+    NSArray *values = [_fields valueForKey:@"stringValue"];
+    FolioFeedback *draft = [[FolioFeedback alloc] initWithConfig:_config feature:_feature fields:values
+        summary:_include.state == NSControlStateValueOn ? _summary : nil];
+    if (![draft.body isEqual:_draft.body]) _draft = draft;
+    _preview.string = _draft.body ?: FolioString(@"feedback.invalid");
+    _copyButton.enabled = _save.enabled = _draft != nil;
+    _send.enabled = _draft.enabled;
+    for (NSString *value in values)
+        if (![value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
+            _send.enabled = NO;
+    _status.stringValue = @"";
+}
+- (void)copyReport:(id)sender {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:_draft.body forType:NSPasteboardTypeString];
+}
+- (void)saveReport:(id)sender {
+    NSSavePanel *panel = NSSavePanel.savePanel;
+    panel.nameFieldStringValue = @"Folio.txt";
+    panel.allowedContentTypes = @[UTTypePlainText];
+    NSString *body = _draft.body;
+    [panel beginSheetModalForWindow:_alert.window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK && ![body writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:nil])
+            self->_status.stringValue = FolioString(@"history.saveError");
+    }];
+}
+- (void)openForm:(NSButton *)sender {
+    [NSWorkspace.sharedWorkspace openURL:sender.cell.representedObject];
+}
+- (void)sendReport:(id)sender {
+    if (_issue) {
+        [NSWorkspace.sharedWorkspace openURL:_issue];
+        return;
+    }
+    if (!_send.enabled || ![_preview.string isEqual:_draft.body]) return;
+    _send.enabled = _manual.enabled = _include.enabled = NO;
+    for (NSTextField *field in _fields) field.editable = NO;
+    _alert.buttons.firstObject.title = FolioString(@"action.close");
+    _status.stringValue = FolioString(@"feedback.sending");
+    [_draft confirm:YES completion:^(NSURL *issue) {
+        self->_issue = issue;
+        self->_status.stringValue = issue.absoluteString ?: FolioString(@"feedback.failed");
+        self->_send.title = FolioString(issue ? @"feedback.open" : @"feedback.retry");
+        [self->_send sizeToFit];
+        self->_send.enabled = YES;
+        self->_manual.enabled = self->_include.enabled = !issue;
+        for (NSTextField *field in self->_fields) field.editable = !issue;
+    }];
+}
+- (void)present:(NSWindow *)window feature:(BOOL)feature summary:(NSString *)summary {
+    _feature = feature;
+    _summary = summary;
+    _config = [NSDictionary dictionaryWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"Feedback" withExtension:@"plist"]];
+    _alert = [NSAlert new];
+    _alert.messageText = FolioString(feature ? @"feedback.feature" : @"feedback.bug");
+    [_alert addButtonWithTitle:FolioString(@"action.cancel")];
+    _fields = [NSMutableArray array];
+    NSArray *labels = feature ? @[@"feedback.scenario", @"feedback.effect"] :
+        @[@"feedback.steps", @"feedback.expected", @"feedback.actual"];
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0,0,490,300 + 32*labels.count)];
+    CGFloat y = NSHeight(box.bounds);
+    for (NSString *key in labels) {
+        y -= 32;
+        NSTextField *label = [NSTextField labelWithString:FolioString(key)];
+        label.frame = NSMakeRect(0,y+3,145,20);
+        [box addSubview:label];
+        NSTextField *field = [NSTextField textFieldWithString:@""];
+        field.frame = NSMakeRect(148,y,340,26);
+        field.accessibilityLabel = label.stringValue;
+        field.usesSingleLineMode = YES;
+        field.delegate = self;
+        [_fields addObject:field];
+        [box addSubview:field];
+    }
+    if (summary) {
+        _include = [NSButton checkboxWithTitle:FolioString(@"feedback.include") target:self action:@selector(update:)];
+        _include.frame = NSMakeRect(0,269,480,24);
+        [box addSubview:_include];
+    }
+    NSScrollView *scroll = reportView(@"");
+    scroll.frame = NSMakeRect(0,112,490,summary ? 150 : 177);
+    _preview = scroll.documentView;
+    [box addSubview:scroll];
+    _status = [NSTextField wrappingLabelWithString:@""];
+    _status.selectable = YES;
+    _status.frame = NSMakeRect(0,68,490,40);
+    [box addSubview:_status];
+    _copyButton = [NSButton buttonWithTitle:FolioString(@"feedback.copy") target:self action:@selector(copyReport:)];
+    _save = [NSButton buttonWithTitle:FolioString(@"feedback.save") target:self action:@selector(saveReport:)];
+    _manual = [NSButton buttonWithTitle:FolioString(@"feedback.form") target:self action:@selector(openForm:)];
+    _send = [NSButton buttonWithTitle:FolioString(@"feedback.send") target:self action:@selector(sendReport:)];
+    [self update:nil];
+    _manual.hidden = !_draft.form;
+    _manual.cell.representedObject = _draft.form;
+    _send.hidden = !_draft.enabled;
+    CGFloat x = 0;
+    for (NSButton *button in @[_copyButton, _save, _manual, _send]) {
+        [button sizeToFit];
+        button.frameOrigin = NSMakePoint(button == _send ? 0 : x, button == _send ? 1 : 34);
+        x += NSWidth(button.frame) + 4;
+        [box addSubview:button];
+    }
+    NSString *notice = _draft.form ? [NSString stringWithFormat:FolioString(@"feedback.public"), _draft.repository]
+                                  : FolioString(@"feedback.local");
+    _alert.informativeText = [NSString stringWithFormat:@"%@\n%@", FolioString(@"feedback.privacy"), notice];
+    _alert.accessoryView = box;
+    _alert.window.initialFirstResponder = _fields.firstObject;
+    [_alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        self->_alert = nil;
+    }];
+}
+@end
+@implementation Controller
+#ifdef FOLIO_UPDATE_TEST
+#include "UpdateDriver.h"
+#endif
+- (BOOL)updateLocationWritable {
+    NSURL *url = NSBundle.mainBundle.bundleURL.URLByResolvingSymlinksInPath;
+    NSNumber *readOnly = nil;
+    [url getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:nil];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    return readOnly && !readOnly.boolValue && ![url.path containsString:@"/AppTranslocation/"] &&
+           [fm isWritableFileAtPath:url.path] && [fm isWritableFileAtPath:url.URLByDeletingLastPathComponent.path] &&
+           [fm isDeletableFileAtPath:url.path];
+}
+
+- (BOOL)hasBookSelection {
+    if (self.input || self.cover || self.removeCover || self.replacementDir || self.lang.indexOfSelectedItem > 0)
+        return YES;
+    for (NSTextField *field in self.fields.allValues)
+        if (field.stringValue.length || field.currentEditor.string.length)
+            return YES;
+    return NO;
+}
+
+- (BOOL)canRestartForUpdate {
+    return !self.busy && !self.scanning && !self.win.attachedSheet && !NSApp.modalWindow &&
+           !self.hasBookSelection && self.updateLocationWritable;
+}
+
+- (BOOL)updaterShouldRelaunchApplication:(SPUUpdater *)updater {
+    return self.canRestartForUpdate;
+}
+
+- (NSString *)feedURLStringForUpdater:(SPUUpdater *)updater {
+    return NSBundle.mainBundle.infoDictionary[@"SUFeedURL"];
+}
+
+- (BOOL)updater:(SPUUpdater *)updater mayPerformUpdateCheck:(SPUUpdateCheck)check error:(NSError **)error {
+    if (self.updateLocationWritable && !self.busy && !self.scanning)
+        return YES;
+    if (error)
+        *error = [NSError errorWithDomain:@"app.folio.updates" code:1 userInfo:@{
+            NSLocalizedDescriptionKey: FolioString(self.updateLocationWritable ? @"updates.wait" : @"updates.move")}];
+    return NO;
+}
+
+// The signed architecture approval is issued only for a checked final ZIP.
+// Sparkle itself verifies the corresponding EdDSA signature over the downloaded bytes.
+- (BOOL)hasUniversalApproval:(SUAppcastItem *)item {
+    if (item.signingValidationStatus != SPUAppcastSigningValidationStatusSucceeded ||
+        item.deltaUpdate || item.deltaUpdates.count) return NO;
+    NSDictionary *entry = item.propertiesDictionary[@"enclosure"];
+    if (![entry isKindOfClass:NSDictionary.class]) return NO;
+    NSString *signature = entry[@"sparkle:edSignature"];
+    NSString *approval = entry[@"folioUniversal"];
+    if (![signature isKindOfClass:NSString.class] || signature.length != 88 ||
+        ![approval isKindOfClass:NSString.class] || approval.length > 100) return NO;
+    NSString *encoded = NSBundle.mainBundle.infoDictionary[@"FolioArchitectureKey"];
+    if (![encoded isKindOfClass:NSString.class]) return NO;
+    NSData *keyData = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    NSData *proof = [[NSData alloc] initWithBase64EncodedString:approval options:0];
+    if (keyData.length != 65 || !proof.length) return NO;
+    NSDictionary *attrs = @{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+                            (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPublic,
+                            (__bridge id)kSecAttrKeySizeInBits:@256};
+    SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)keyData, (__bridge CFDictionaryRef)attrs, NULL);
+    if (!key) return NO;
+    NSString *message = [NSString stringWithFormat:@"Folio universal v1\n%@\n%@\n%@\n%@\n%@\n",
+                         NSBundle.mainBundle.bundleIdentifier, item.versionString, item.displayVersionString,
+                         item.fileURL.absoluteString, signature];
+    NSData *data = [message dataUsingEncoding:NSUTF8StringEncoding];
+    BOOL valid = SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                                       (__bridge CFDataRef)data, (__bridge CFDataRef)proof, NULL);
+    CFRelease(key);
+    return valid;
+}
+
+- (BOOL)updater:(SPUUpdater *)updater shouldProceedWithUpdate:(SUAppcastItem *)item
+    updateCheck:(SPUUpdateCheck)check error:(NSError **)error {
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *base = info[@"FolioReleases"];
+    NSString *version = item.displayVersionString;
+    NSString *build = item.versionString;
+    NSString *asset = [NSString stringWithFormat:@"Folio-%@-%@-universal", version, build];
+    NSString *expected = FolioUpdateURL(info[@"CFBundleIdentifier"], base, version, build, asset);
+#ifdef FOLIO_UPDATE_TEST
+    expected = [[NSURL URLWithString:info[@"SUFeedURL"]].URLByDeletingLastPathComponent
+                 URLByAppendingPathComponent:[asset stringByAppendingString:@"-PRIVATE-ADHOC.zip"]].absoluteString;
+#endif
+    if ([item.fileURL.absoluteString isEqual:expected] && self.updateLocationWritable &&
+        FolioNewerBuild(build, info[@"CFBundleVersion"]) &&
+        [[NSPredicate predicateWithFormat:@"SELF MATCHES %@", @"[0-9]+[.][0-9]+[.][0-9]+"] evaluateWithObject:version] &&
+        [self hasUniversalApproval:item])
+        return YES;
+    if (error)
+        *error = [NSError errorWithDomain:@"app.folio.updates" code:2 userInfo:@{
+            NSLocalizedDescriptionKey: FolioString(self.updateLocationWritable ? @"updates.invalid" : @"updates.move")}];
+    return NO;
+}
+
+- (void)checkUpdates:(id)sender {
+    if (!self.updateLocationWritable || !self.updates) {
+        [self alert:FolioString(@"updates.check") text:FolioString(self.updateLocationWritable ? @"updates.off" : @"updates.move")];
+        return;
+    }
+    [self.updates checkForUpdates:sender];
+}
+
+- (void)toggleChecks:(id)sender {
+    SPUUpdater *u = self.updates.updater;
+    if (u.automaticallyChecksForUpdates)
+        u.automaticallyDownloadsUpdates = NO;
+    u.automaticallyChecksForUpdates = !u.automaticallyChecksForUpdates;
+}
+
+- (void)toggleDownloads:(id)sender {
+    SPUUpdater *u = self.updates.updater;
+    if (u.automaticallyChecksForUpdates)
+        u.automaticallyDownloadsUpdates = !u.automaticallyDownloadsUpdates;
+}
+
+- (void)openReleases:(id)sender {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:NSBundle.mainBundle.infoDictionary[@"FolioReleases"]]];
+}
+
+
+- (void)reportProblem:(id)sender {
+    [[FeedbackSheet new] present:self.win feature:NO summary:nil];
+}
+- (void)suggestFeature:(id)sender {
+    [[FeedbackSheet new] present:self.win feature:YES summary:nil];
+}
+- (void)about:(id)sender {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSDictionary *config = [NSDictionary dictionaryWithContentsOfURL:[bundle URLForResource:@"About" withExtension:@"plist"]];
+    NSAlert *panel = [NSAlert new];
+    panel.messageText = FolioString(@"menu.about");
+    NSMutableArray *lines = [NSMutableArray arrayWithObjects:FolioString(@"about.purpose"),
+        [NSString stringWithFormat:FolioString(@"about.version"), bundle.infoDictionary[@"CFBundleShortVersionString"],
+                          bundle.infoDictionary[@"CFBundleVersion"]], nil];
+    NSString *distribution = bundle.infoDictionary[@"FolioDistribution"];
+    if (distribution.length) [lines addObject:distribution];
+    NSString *author = config[@"PublicAuthor"];
+    if (author.length)
+        [lines addObject:[NSString stringWithFormat:FolioString(@"about.author"), author]];
+    [lines addObject:FolioString(@"about.credits")];
+    [lines addObject:FolioString(@"about.components")];
+    panel.informativeText = [lines componentsJoinedByString:@"\n\n"];
+    NSString *notices = [NSString stringWithContentsOfURL:[bundle URLForResource:@"Acknowledgments" withExtension:@"txt"]
+                                               encoding:NSUTF8StringEncoding error:nil];
+    NSScrollView *credits = reportView(notices);
+    // Keep keyboard focus on the Close button when AppKit presents the sheet.
+    [(NSTextView *)credits.documentView setSelectable:NO];
+    panel.accessoryView = credits;
+    [panel addButtonWithTitle:FolioString(@"action.close")];
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    NSDictionary *links = config[@"Links"];
+    for (NSString *name in [links.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSURL *url = [NSURL URLWithString:links[name]];
+        if (name.length && [url.scheme isEqual:@"https"] && url.host.length && !url.user && !url.password) {
+            [panel addButtonWithTitle:name];
+            [urls addObject:url];
+        }
+    }
+    panel.window.initialFirstResponder = panel.buttons.firstObject;
+    [panel beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse result) {
+        NSInteger index = result - NSAlertSecondButtonReturn;
+        if (index >= 0 && index < (NSInteger)urls.count)
+            [NSWorkspace.sharedWorkspace openURL:urls[index]];
+    }];
+}
+
+- (BOOL)canChangeLanguage {
+    return !self.busy && !self.scanning && (!self.input || self.metadataReady) && !self.win.attachedSheet;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SPUUpdater *u = self.updates.updater;
+    if (item.action == @selector(toggleChecks:) || item.action == @selector(toggleDownloads:)) {
+        BOOL downloads = item.action == @selector(toggleDownloads:);
+        item.state = (downloads ? u.automaticallyDownloadsUpdates : u.automaticallyChecksForUpdates)
+                     ? NSControlStateValueOn : NSControlStateValueOff;
+        return u && self.updateLocationWritable && (!downloads || u.automaticallyChecksForUpdates);
+    }
+    if (item.action == @selector(checkUpdates:))
+        return !self.busy && !self.scanning && !self.win.attachedSheet && (!u || u.canCheckForUpdates);
+    if (item.action == @selector(changeLanguage:))
+        return self.canChangeLanguage;
+    return !self.busy && !self.win.attachedSheet;
+}
+
+- (void)changeLanguage:(NSMenuItem *)item {
+    if (!self.canChangeLanguage)
+        return;
+    FolioChooseLanguage(item.representedObject);
+    [self installMenus];
+    // Update existing controls in place, including the field editor's underlying
+    // controls. Never reload the book, restart a scan or select another language.
+    refreshLabels(self.win.contentView);
+    [self.lang setAccessibilityLabel:FolioString(@"book.language")];
+    [self.lang itemAtIndex:0].title = FolioString(@"book.english");
+    [self.lang itemAtIndex:1].title = FolioString(@"book.russian");
+    self.conversionProgress.accessibilityLabel = FolioString(@"progress.label");
+    self.network.title = FolioString(@"network.label");
+    self.networkHint.toolTip = self.network.toolTip = FolioString(@"network.help");
+    [self refreshFolderLabel];
+    if (self.input)
+        self.path.stringValue = self.input.lastPathComponent;
+    if (self.pictures.count)
+        self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
+                                    (unsigned long)self.pictures.count];
+    if (self.coverOwner)
+        self.coverLabel.stringValue = [NSString stringWithFormat:FolioString(@"cover.dimensions"),
+            (unsigned long)self.selectedSize.width, (unsigned long)self.selectedSize.height];
+    else if (self.cover)
+        self.coverLabel.stringValue = self.cover.lastPathComponent;
+    if (self.epubInput) {
+        if (!self.cover) [self showOriginalCover];
+        self.networkHint.stringValue = FolioString(@"epub.offline");
+        self.networkHint.toolTip = nil;
+    }
+    self.status.toolTip = nil;
+    if (!self.reveal.hidden) {
+        self.status.stringValue = fmtName(self.last.lastPathComponent);
+        self.status.toolTip = self.last.path;
+    }
+}
+
+- (void)installMenus {
+    NSMenu *bar = [NSMenu new];
+    NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    app.submenu = [[NSMenu alloc] initWithTitle:@"Folio"];
+    [[app.submenu addItemWithTitle:FolioString(@"menu.about") action:@selector(about:) keyEquivalent:@""] setTarget:self];
+    [app.submenu addItem:NSMenuItem.separatorItem];
+    [[app.submenu addItemWithTitle:FolioString(@"updates.check") action:@selector(checkUpdates:) keyEquivalent:@""] setTarget:self];
+    [[app.submenu addItemWithTitle:FolioString(@"updates.auto") action:@selector(toggleChecks:) keyEquivalent:@""] setTarget:self];
+    [[app.submenu addItemWithTitle:FolioString(@"updates.download") action:@selector(toggleDownloads:) keyEquivalent:@""] setTarget:self];
+    if (NSBundle.mainBundle.infoDictionary[@"FolioReleases"])
+        [[app.submenu addItemWithTitle:FolioString(@"updates.releases") action:@selector(openReleases:) keyEquivalent:@""] setTarget:self];
+    [app.submenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *settings = [app.submenu addItemWithTitle:FolioString(@"menu.language") action:NULL keyEquivalent:@""];
+    settings.submenu = [[NSMenu alloc] initWithTitle:settings.title];
+    for (NSString *code in @[@"en", @"ru"]) {
+        NSString *title = FolioString([code isEqual:@"en"] ? @"ui.english" : @"ui.russian");
+        NSMenuItem *option = [settings.submenu addItemWithTitle:title action:@selector(changeLanguage:) keyEquivalent:@""];
+        option.target = self;
+        option.representedObject = code;
+        option.state = [code isEqual:FolioLanguage()] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [app.submenu addItem:NSMenuItem.separatorItem];
+
+    [app.submenu addItemWithTitle:FolioString(@"menu.quit") action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenuItem *file = [bar addItemWithTitle:FolioString(@"menu.file") action:NULL keyEquivalent:@""];
+    file.submenu = [[NSMenu alloc] initWithTitle:FolioString(@"menu.file")];
+    [[file.submenu addItemWithTitle:FolioString(@"menu.open") action:@selector(open:)
+                      keyEquivalent:@"o"] setTarget:self];
+    [[file.submenu addItemWithTitle:FolioString(@"menu.history") action:@selector(history:)
+                      keyEquivalent:@""] setTarget:self];
+    NSMenuItem *edit = [bar addItemWithTitle:FolioString(@"menu.edit") action:NULL keyEquivalent:@""];
+    edit.submenu = [[NSMenu alloc] initWithTitle:FolioString(@"menu.edit")];
+    [edit.submenu addItemWithTitle:FolioString(@"menu.undo") action:@selector(undo:) keyEquivalent:@"z"];
+    [edit.submenu addItemWithTitle:FolioString(@"menu.cut") action:@selector(cut:) keyEquivalent:@"x"];
+    [edit.submenu addItemWithTitle:FolioString(@"action.copy") action:@selector(copy:) keyEquivalent:@"c"];
+    [edit.submenu addItemWithTitle:FolioString(@"menu.paste") action:@selector(paste:) keyEquivalent:@"v"];
+    [edit.submenu addItemWithTitle:FolioString(@"menu.selectAll") action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSMenuItem *help = [bar addItemWithTitle:FolioString(@"menu.help") action:NULL keyEquivalent:@""];
+    help.submenu = [[NSMenu alloc] initWithTitle:help.title];
+    [[help.submenu addItemWithTitle:FolioString(@"feedback.bug") action:@selector(reportProblem:) keyEquivalent:@""] setTarget:self];
+    [[help.submenu addItemWithTitle:FolioString(@"feedback.feature") action:@selector(suggestFeature:) keyEquivalent:@""] setTarget:self];
+    NSApp.mainMenu = bar;
+    NSApp.helpMenu = help.submenu;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+#ifdef FOLIO_UPDATE_TEST
+    if (getenv("FOLIO_UPDATE_SCENARIO")) { [self runUpdateTest]; return; }
+#endif
+    if (NSBundle.mainBundle.infoDictionary[@"SUFeedURL"] && self.updateLocationWritable)
+        self.updates = [[SPUStandardUpdaterController alloc] initWithStartingUpdater:YES updaterDelegate:self userDriverDelegate:nil];
+    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    [self installMenus];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [FolioLog reports:nil]; // Apply retention even on launches without conversion.
+    });
+    self.win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 656, 635)
+                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                     NSWindowStyleMaskMiniaturizable
+                                             backing:NSBackingStoreBuffered
+                                               defer:NO];
+    NSString *distribution = NSBundle.mainBundle.infoDictionary[@"FolioDistribution"];
+    self.win.title = distribution ? [@"Folio – " stringByAppendingString:distribution] : @"Folio";
+    self.win.delegate = self;
+    self.win.releasedWhenClosed = NO;
+    self.win.appearance = NSApp.appearance;
+    Paper *v = [[Paper alloc] initWithFrame:NSMakeRect(0, 0, 656, 635)];
+    self.win.contentView = v;
+    paint(v, [NSColor colorWithWhite:.986 alpha:1], 0);
+    NSTextField *ey =
+        label(v, @"home.brand", 10, NSFontWeightBold, NSMakeRect(28, 20, 560, 16));
+    ey.textColor = [NSColor colorWithRed:.20 green:.43 blue:.62 alpha:1];
+    label(v, @"home.title", 28, NSFontWeightBold, NSMakeRect(26, 41, 600, 39));
+    label(v, @"home.hint", 13, NSFontWeightRegular, NSMakeRect(28, 84, 600, 21));
+    DropCard *drop = [[DropCard alloc] initWithFrame:NSMakeRect(28, 119, 600, 78)];
+    paint(drop, [NSColor colorWithRed:.91 green:.955 blue:.99 alpha:1], 12);
+    drop.layer.borderColor = [NSColor colorWithRed:.71 green:.85 blue:.95 alpha:1].CGColor;
+    drop.layer.borderWidth = 1;
+    [v addSubview:drop];
+    [drop registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    __weak Controller *weak = self;
+    drop.dropped = ^(NSURL *u) {
+        [weak load:u];
+    };
+    label(drop, @"input.title", 14, NSFontWeightSemibold, NSMakeRect(16, 14, 435, 23));
+    self.path = label(drop, @"input.hint", 12, NSFontWeightRegular,
+                      NSMakeRect(16, 42, 340, 19));
+    self.choose = button(drop, @"input.choose", self, @selector(open:), NSMakeRect(358, 22, 130, 32));
+    self.clearInput = button(drop, @"input.clear", self, @selector(resetInput:), NSMakeRect(496, 22, 94, 32));
+    self.clearInput.enabled = NO;
+    label(v, @"book.details", 17, NSFontWeightBold, NSMakeRect(28, 216, 500, 24));
+    self.fields = @{
+        @"title" : field(v, @"book.title", 28, 250, 375),
+        @"author" : field(v, @"book.author", 28, 311, 290),
+        @"publisher" : field(v, @"book.publisher", 334, 311, 294),
+        @"description" : field(v, @"book.description", 28, 372, 600)
+    };
+    label(v, @"book.language", 12, NSFontWeightSemibold, NSMakeRect(419, 250, 209, 18));
+    self.lang = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(419, 270, 209, 29) pullsDown:NO];
+    [self.lang setAccessibilityLabel:FolioString(@"book.language")];
+    [v addSubview:self.lang];
+    for (NSArray *p in @[ @[ FolioString(@"book.english"), @"en" ], @[ FolioString(@"book.russian"), @"ru" ] ]) {
+        [self.lang addItemWithTitle:p[0]];
+        self.lang.lastItem.representedObject = p[1];
+    }
+    DropCard *coverCard = [[DropCard alloc] initWithFrame:NSMakeRect(28, 424, 600, 63)];
+    paint(coverCard, [NSColor colorWithRed:.94 green:.972 blue:.994 alpha:1], 9);
+    [v addSubview:coverCard];
+    [coverCard registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    coverCard.dropped = ^(NSURL *u) {
+        [weak useCover:u];
+    };
+    self.coverPreview = [[NSImageView alloc] initWithFrame:NSMakeRect(196, 5, 42, 53)];
+    self.coverPreview.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [coverCard addSubview:self.coverPreview];
+    label(coverCard, @"cover.title", 12, NSFontWeightSemibold, NSMakeRect(12, 9, 100, 18));
+    self.coverLabel = label(coverCard, @"cover.auto", 12,
+                            NSFontWeightRegular, NSMakeRect(12, 31, 182, 22));
+    self.galleryButton = button(coverCard, @"cover.gallery", self, @selector(showGallery:),
+                                NSMakeRect(240, 16, 136, 31));
+    self.galleryButton.enabled = NO;
+    self.selectCover =
+        button(coverCard, @"cover.browse", self, @selector(pickCover:), NSMakeRect(383, 16, 110, 31));
+    self.clear = button(coverCard, @"cover.reset", self, @selector(clearCover:), NSMakeRect(500, 16, 93, 31));
+    self.clear.enabled = NO;
+    self.noCover = button(v, @"epub.none", self, @selector(unassign:), NSMakeRect(26,495,218,30));
+    self.noCover.hidden = YES;
+    self.network = [NSButton checkboxWithTitle:FolioString(@"network.label")
+                                        target:self
+                                        action:@selector(scanPictures:)];
+    self.network.frame = NSMakeRect(30, 500, 406, 23);
+    self.network.toolTip =
+        FolioString(@"network.help");
+    self.network.state = NSControlStateValueOn;
+    [v addSubview:self.network];
+    self.replacementButton =
+        button(v, @"folder.choose", self, @selector(pickReplacements:), NSMakeRect(429, 496, 200, 30));
+    self.replacementButton.toolTip =
+        FolioString(@"folder.help");
+    NSTextField *layout =
+        label(v, @"network.hint", 12, NSFontWeightRegular, NSMakeRect(31, 525, 560, 22));
+    self.networkHint = layout;
+    layout.toolTip = self.network.toolTip;
+    NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(28, 555, 600, 1)];
+    sep.boxType = NSBoxSeparator;
+    [v addSubview:sep];
+    self.conversionProgress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(29, 585, 16, 16)];
+    self.conversionProgress.style = NSProgressIndicatorStyleSpinning;
+    self.conversionProgress.controlSize = NSControlSizeSmall;
+    self.conversionProgress.indeterminate = YES;
+    self.conversionProgress.displayedWhenStopped = NO;
+    self.conversionProgress.hidden = YES;
+    [self.conversionProgress setAccessibilityLabel:FolioString(@"progress.label")];
+    [v addSubview:self.conversionProgress];
+    self.status =
+        label(v, @"status.start", 12, NSFontWeightRegular, NSMakeRect(52, 576, 255, 36));
+    self.status.maximumNumberOfLines = 2;
+    self.status.lineBreakMode = NSLineBreakByWordWrapping;
+    self.reveal = button(v, @"action.finder", self, @selector(reveal:), NSMakeRect(316, 572, 87, 36));
+    self.reveal.hidden = YES;
+    self.cancelExport = button(v, @"action.cancel", self, @selector(cancelExport:), NSMakeRect(310, 572, 98, 36));
+    self.cancelExport.hidden = YES;
+    self.convert = button(v, @"action.save", self, @selector(save:), NSMakeRect(420, 571, 210, 39));
+    self.convert.bezelColor = blue();
+    self.convert.keyEquivalent = @"\r";
+    self.convert.enabled = NO;
+    [self.win center];
+    [self.win makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [self.prepared cancel];
+    [self.metadataQueue cancelAllOperations];
+    [self.metadataQueue waitUntilAllOperationsAreFinished];
+    [self.prepared discardAfterCompletion];
+    if (self.coverOwner != self.prepared)
+        [self.coverOwner discardAfterCompletion];
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
+    return !self.busy;
+}
+- (BOOL)windowShouldClose:(NSWindow *)window {
+    if (!self.busy)
+        return !self.updates || [self applicationShouldTerminate:NSApp] == NSTerminateNow;
+    if (self.updates.updater.sessionInProgress) return NO;
+    self.closeWhenDone = YES;
+    [self cancelExport:nil];
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    if (self.busy || self.scanning || self.win.attachedSheet)
+        return NSTerminateCancel;
+    if (self.updates && self.win.visible && self.hasBookSelection) {
+        NSAlert *prompt = [NSAlert new];
+        prompt.messageText = FolioString(@"updates.selection");
+        [prompt addButtonWithTitle:FolioString(@"updates.keep")];
+        [prompt addButtonWithTitle:FolioString(@"updates.discard")];
+        if (prompt.runModal != NSAlertSecondButtonReturn)
+            return NSTerminateCancel;
+    }
+    return NSTerminateNow;
+}
+- (void)alert:(NSString *)title text:(NSString *)msg {
+    [self alert:title text:msg operation:nil];
+}
+- (void)alert:(NSString *)title text:(NSString *)msg operation:(NSUUID *)identifier {
+    NSAlert *a = [NSAlert new];
+    a.messageText = title;
+    a.informativeText = msg ?: @"";
+    [a addButtonWithTitle:FolioString(@"action.ok")];
+    if (identifier)
+        [a addButtonWithTitle:FolioString(@"action.diagnostics")];
+    [a addButtonWithTitle:FolioString(@"feedback.bug")];
+    [a beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse result) {
+        if (result == (identifier ? NSAlertThirdButtonReturn : NSAlertSecondButtonReturn))
+            [[FeedbackSheet new] present:self.win feature:NO summary:[FolioLog feedbackSummary:identifier]];
+        if (identifier && result == NSAlertSecondButtonReturn)
+            [self loadReports:identifier clear:NO];
+    }];
+}
+- (void)history:(id)sender {
+    if (!self.busy && !self.win.attachedSheet)
+        [self loadReports:nil clear:NO];
+}
+- (void)loadReports:(NSUUID *)identifier clear:(BOOL)clear {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [FolioLog flush];
+        NSArray *reports = clear && ![FolioLog clear] ? nil : [FolioLog reports:identifier];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!reports.count) {
+                [self alert:reports ? FolioString(@"history.empty") : FolioString(@"history.unavailable") text:nil];
+                return;
+            }
+            [self displayReports:reports index:0];
+        });
+    });
+}
+- (void)displayReports:(NSArray<NSString *> *)reports index:(NSUInteger)index {
+    NSString *value = reports[index];
+    NSAlert *a = [NSAlert new];
+    a.messageText = [NSString stringWithFormat:FolioString(@"history.title"),
+                     (unsigned long)index + 1, (unsigned long)reports.count];
+    a.informativeText = FolioString(@"history.help");
+    a.accessoryView = reportView(value);
+    [a addButtonWithTitle:FolioString(@"action.close")];
+    [a addButtonWithTitle:FolioString(@"action.copy")];
+    [a addButtonWithTitle:FolioString(@"action.export")];
+    if (reports.count > 1)
+        [a addButtonWithTitle:FolioString(@"action.next")];
+    [a addButtonWithTitle:FolioString(@"history.clear")];
+    [a beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse result) {
+        NSInteger choice = result - NSAlertFirstButtonReturn;
+        if (choice == 1) {
+            [NSPasteboard.generalPasteboard clearContents];
+            [NSPasteboard.generalPasteboard setString:value forType:NSPasteboardTypeString];
+        } else if (choice == 2) {
+            NSSavePanel *panel = NSSavePanel.savePanel;
+            panel.nameFieldStringValue = @"Folio.txt";
+            panel.allowedContentTypes = @[UTTypePlainText];
+            [panel beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse answer) {
+                if (answer != NSModalResponseOK)
+                    return;
+                NSURL *url = panel.URL;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    if (![value writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:NULL])
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self alert:FolioString(@"history.saveError") text:nil];
+                        });
+                });
+            }];
+        } else if (choice == 3 && reports.count > 1) {
+            [self displayReports:reports index:(index+1) % reports.count];
+        } else if (choice >= 3) {
+            NSAlert *confirm = [NSAlert new];
+            confirm.messageText = FolioString(@"history.confirm");
+            [confirm addButtonWithTitle:FolioString(@"action.cancel")];
+            [confirm addButtonWithTitle:FolioString(@"action.delete")];
+            [confirm beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse answer) {
+                if (answer == NSAlertSecondButtonReturn)
+                    [self loadReports:nil clear:YES];
+            }];
+        }
+    }];
+}
+- (void)forgetPictures {
+    [self.prepared cancel];
+    self.prepared = nil;
+    self.pictures = nil;
+    self.scanning = NO;
+    self.galleryButton.enabled = NO;
+    self.galleryButton.title = FolioString(@"cover.gallery");
+    self.cancelExport.hidden = YES;
+    [self setConverting:NO];
+}
+- (void)scanPictures:(id)sender {
+    if (self.epubInput || !self.metadataReady || self.busy || !self.input)
+        return;
+    FolioImageJob *previous = self.prepared;
+    [self forgetPictures];
+    NSURL *input = self.input;
+    FolioImageJob *job = [FolioImageJob new];
+    self.prepared = job;
+    self.scanning = YES;
+    self.convert.enabled = NO;
+    self.cancelExport.enabled = YES;
+    self.cancelExport.hidden = NO;
+    self.reveal.hidden = YES;
+    self.status.toolTip = nil;
+    self.cancelExport.title = FolioString(@"action.skip");
+    [self showStatus:@"status.search"];
+    [self setConverting:YES];
+    FolioExportOptions *options = [FolioExportOptions new];
+    options.network = !self.epubInput && self.network.state == NSControlStateValueOn;
+    options.replacementDirectory = self.replacementDir;
+    [self.metadataQueue addOperationWithBlock:^{
+        BookEngine *engine = [BookEngine new];
+        engine.imageJob = job;
+        if (options.network)
+            [engine reuseDownloads:previous];
+        engine.progress = ^(FolioProgress event) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.prepared == job && self.scanning)
+                    self.status.stringValue = FolioProgressText(event);
+            });
+        };
+        NSError *error = nil;
+        NSArray *pictures = [engine preparePictures:input options:options error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.prepared != job)
+                return;
+            self.scanning = NO;
+            self.cancelExport.hidden = YES;
+            self.convert.enabled = YES;
+            [self setConverting:NO];
+            if (error) {
+                self.prepared = nil;
+                [self showStatus:@"status.galleryError"];
+                self.status.toolTip = error.localizedDescription;
+                [self alert:self.status.stringValue text:error.localizedDescription operation:engine.journal.identifier];
+                return;
+            }
+            self.pictures = pictures;
+            [self showStatus:pictures.count ? @"status.ready" : @"status.noImages"];
+            self.galleryButton.enabled = pictures.count > 0;
+            if (pictures.count) {
+                self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
+                                             (unsigned long)pictures.count];
+                if (!self.cover && !self.win.attachedSheet &&
+                    [pictures.firstObject recommended])
+                    [self showGallery:nil];
+            }
+        });
+    }];
+}
+- (void)showGallery:(id)sender {
+    if (!self.pictures.count || self.busy || self.scanning || self.win.attachedSheet)
+        return;
+    FolioImageJob *owner = self.prepared;
+    CoverGallery *gallery = [CoverGallery new];
+    FolioLog *log = [FolioLog new];
+    [log stage:FChoose];
+    [gallery showPictures:self.pictures on:self.win completion:^(FolioPicture *picture, BOOL browse) {
+        if (owner != self.prepared || !picture) {
+            [log finish:browse ? FSkip : FCancel];
+            if (owner == self.prepared && browse)
+                [self pickCover:nil];
+            return;
+        }
+        // Retain the selected original immediately. Conversion happens on the export worker.
+        if ([self useCover:picture.url journal:log]) {
+            self.coverOwner = owner;
+            self.selectedSize = NSMakeSize(picture.width, picture.height);
+            self.coverLabel.stringValue = [NSString stringWithFormat:FolioString(@"cover.dimensions"),
+                (unsigned long)picture.width, (unsigned long)picture.height];
+            self.coverLabel.toolTip = nil;
+        }
+    }];
+}
+- (void)configureInput:(BOOL)epub {
+    self.epubInput = epub;
+    self.publication = nil;
+    self.network.hidden = self.replacementButton.hidden = epub;
+    self.noCover.hidden = !epub;
+    self.lang.enabled = !epub;
+    if (self.lang.numberOfItems > 2) [self.lang removeItemAtIndex:2];
+    self.networkHint.stringValue = FolioString(epub ? @"epub.offline" : @"network.hint");
+    self.networkHint.toolTip = epub ? nil : self.network.toolTip;
+}
+- (void)showOriginalCover {
+    self.coverPreview.image = self.removeCover ? nil : self.publication.current.thumbnail;
+    NSString *key = self.removeCover ? @"epub.none" :
+                    self.publication && !self.publication.hasCover ? @"epub.absent" : @"epub.keep";
+    self.coverLabel.stringValue = FolioString(key);
+    self.clear.enabled = self.removeCover;
+}
+- (void)unassign:(id)sender {
+    if (!self.epubInput || self.busy) return;
+    self.coverOwner = nil;
+    self.cover = nil;
+    self.coverLabel.toolTip = nil;
+    self.removeCover = YES;
+    [self showOriginalCover];
+}
+- (void)loadPublication:(NSURL *)url sequence:(NSUInteger)seq {
+    NSBlockOperation *op = [NSBlockOperation new];
+    __weak NSBlockOperation *weakOp = op;
+    [op addExecutionBlock:^{
+        NSError *error = nil;
+        Publication *book = [Publication open:url gallery:YES operation:weakOp error:&error];
+        if (weakOp.cancelled) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.loadSeq != seq) return;
+            if (!book) {
+                [self resetInput:nil];
+                [self alert:FolioString(@"epub.error") text:error.localizedDescription];
+                return;
+            }
+            self.publication = book;
+            for (NSString *key in self.fields)
+                self.fields[key].stringValue = book.metadata[key] ?: @"";
+            NSString *language = book.metadata[@"language"];
+            [self.lang.menu addItemWithTitle:language.length ? language : @"–" action:nil keyEquivalent:@""];
+            [self.lang selectItemAtIndex:2];
+            self.prepared = [FolioImageJob new];
+            self.pictures = book.pictures;
+            if (!self.cover) [self showOriginalCover];
+            self.metadataReady = self.convert.enabled = YES;
+            self.galleryButton.enabled = self.pictures.count > 0;
+            if (self.pictures.count)
+                self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
+                                            (unsigned long)self.pictures.count];
+            [self showStatus:self.pictures.count ? @"status.ready" : @"status.noImages"];
+        });
+    }];
+    [self.metadataQueue addOperation:op];
+}
+- (void)load:(NSURL *)u {
+    if (self.busy)
+        return;
+    BOOL epub = [u.pathExtension.lowercaseString isEqual:@"epub"];
+    if (!u.isFileURL || (!epub && ![@[ @"html", @"xhtml", @"xht" ] containsObject:u.pathExtension.lowercaseString])) {
+        [self alert:FolioString(@"input.required") text:FolioString(@"input.formats")];
+        return;
+    }
+    [self forgetPictures];
+    self.metadataReady = NO;
+    [self configureInput:epub];
+    [self clearCover:nil];
+    NSUInteger seq = ++self.loadSeq;
+    self.input = u;
+    self.clearInput.enabled = YES;
+    self.cover = nil;
+    self.last = nil;
+    self.reveal.hidden = YES;
+    self.path.stringValue = u.lastPathComponent;
+    self.path.toolTip = u.path;
+    self.convert.enabled = YES;
+    self.coverLabel.stringValue = FolioString(@"cover.auto");
+    self.clear.enabled = NO;
+    [self showStatus:@"status.metadata"];
+    for (NSTextField *f in self.fields.allValues)
+        f.stringValue = @"";
+    self.fields[@"title"].stringValue = u.lastPathComponent.stringByDeletingPathExtension;
+    [self.lang selectItemAtIndex:0];
+    [self setReplacementFolder:nil];
+    self.convert.enabled = NO;
+    for (NSTextField *f in self.fields.allValues)
+        f.enabled = NO;
+    if (!self.metadataQueue) {
+        self.metadataQueue = [NSOperationQueue new];
+        self.metadataQueue.maxConcurrentOperationCount = 1;
+        self.metadataQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+    }
+    [self.metadataQueue cancelAllOperations];
+    if (epub) {
+        [self showOriginalCover];
+        [self loadPublication:u sequence:seq];
+        return;
+    }
+    NSBlockOperation *op = [NSBlockOperation new];
+    __weak NSBlockOperation *weakOp = op;
+    [op addExecutionBlock:^{
+        FolioLog *log = [FolioLog new];
+        NSDictionary *m = [BookEngine suggestMetadata:u operation:weakOp journal:log];
+        if (weakOp.cancelled)
+            return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.loadSeq != seq || ![self.input isEqual:u])
+                return;
+            if (m[@"_ao3Error"]) {
+                NSControlStateValue network = self.network.state;
+                [self resetInput:nil];
+                self.network.state = network;
+                [self alert:FolioString(@"input.ao3") text:m[@"_ao3Error"] operation:log.identifier];
+                return;
+            }
+            for (NSString *k in self.fields) {
+                self.fields[k].enabled = YES;
+                if ([m[k] length])
+                    self.fields[k].stringValue = m[k];
+            }
+            self.metadataReady = YES;
+            [self scanPictures:nil];
+        });
+    }];
+    [self.metadataQueue addOperation:op];
+}
+- (void)resetInput:(id)s {
+    if (self.busy)
+        return;
+    [self.metadataQueue cancelAllOperations];
+    [self forgetPictures];
+    self.metadataReady = NO;
+    [self configureInput:NO];
+    ++self.loadSeq;
+    self.input = nil;
+    self.last = nil;
+    self.clearInput.enabled = NO;
+    self.path.stringValue = FolioString(@"input.hint");
+    self.path.toolTip = nil;
+    [self showStatus:@"status.start"];
+    self.status.toolTip = nil;
+    for (NSTextField *f in self.fields.allValues) {
+        f.stringValue = @"";
+        f.enabled = YES;
+    }
+    [self.lang selectItemAtIndex:0];
+    [self setReplacementFolder:nil];
+    [self clearCover:nil];
+    self.reveal.hidden = YES;
+    self.convert.enabled = NO;
+}
+- (void)open:(id)sender {
+    if (self.busy)
+        return;
+    NSOpenPanel *p = NSOpenPanel.openPanel;
+    p.allowedContentTypes = @[
+        [UTType typeWithFilenameExtension:@"epub"], UTTypeHTML, [UTType typeWithFilenameExtension:@"xhtml"], [UTType typeWithFilenameExtension:@"xht"]
+    ];
+    p.allowsMultipleSelection = NO;
+    [p beginSheetModalForWindow:self.win
+              completionHandler:^(NSModalResponse r) {
+                  if (r == NSModalResponseOK)
+                      [self load:p.URL];
+              }];
+}
+- (void)pickCover:(id)s {
+    if (self.busy)
+        return;
+    NSOpenPanel *p = NSOpenPanel.openPanel;
+    NSMutableArray *types = [@[ UTTypeJPEG, UTTypePNG, UTTypeGIF ] mutableCopy];
+    for (NSString *ext in @[@"avif", @"webp"]) {
+        UTType *type = [UTType typeWithFilenameExtension:ext];
+        if (type)
+            [types addObject:type];
+    }
+    p.allowedContentTypes = types;
+    [p beginSheetModalForWindow:self.win
+              completionHandler:^(NSModalResponse r) {
+                  if (r == NSModalResponseOK)
+                      [self useCover:p.URL];
+              }];
+}
+- (void)setReplacementFolder:(NSURL *)u {
+    self.replacementDir = u;
+    [self scanPictures:nil];
+    [self refreshFolderLabel];
+}
+- (void)refreshFolderLabel {
+    NSURL *u = self.replacementDir;
+    self.replacementButton.title = u ? FolioString(@"folder.selected") : FolioString(@"folder.choose");
+    self.replacementButton.toolTip =
+        u ? u.path : FolioString(@"folder.help");
+}
+- (void)browseReplacementFolder {
+    NSOpenPanel *p = NSOpenPanel.openPanel;
+    p.canChooseDirectories = YES;
+    p.canChooseFiles = NO;
+    p.allowsMultipleSelection = NO;
+    p.message = FolioString(@"folder.message");
+    [p beginSheetModalForWindow:self.win
+              completionHandler:^(NSModalResponse r) {
+                  if (r == NSModalResponseOK)
+                      [self setReplacementFolder:p.URL];
+              }];
+}
+- (void)pickReplacements:(id)s {
+    if (self.busy)
+        return;
+    if (!self.replacementDir) {
+        [self browseReplacementFolder];
+        return;
+    }
+    NSAlert *a = [NSAlert new];
+    a.messageText = FolioString(@"folder.title");
+    a.informativeText = self.replacementDir.path;
+    [a addButtonWithTitle:FolioString(@"folder.change")];
+    [a addButtonWithTitle:FolioString(@"folder.remove")];
+    [a addButtonWithTitle:FolioString(@"action.cancel")];
+    [a beginSheetModalForWindow:self.win
+              completionHandler:^(NSModalResponse r) {
+                  if (r == NSAlertFirstButtonReturn)
+                      [self browseReplacementFolder];
+                  if (r == NSAlertSecondButtonReturn)
+                      [self setReplacementFolder:nil];
+              }];
+}
+- (BOOL)useCover:(NSURL *)u {
+    if (self.busy)
+        return NO;
+    FolioLog *log = [FolioLog new];
+    [log stage:FChoose];
+    return [self useCover:u journal:log];
+}
+- (BOOL)useCover:(NSURL *)u journal:(FolioLog *)log {
+    if (![@[ @"jpg", @"jpeg", @"png", @"avif", @"gif", @"webp" ] containsObject:u.pathExtension.lowercaseString]) {
+        [log finish:FError];
+        [self alert:FolioString(@"cover.unsupported") text:FolioString(@"cover.types") operation:log.identifier];
+        return NO;
+    }
+    FolioPicture *picture = [FolioPicture new];
+    picture.url = u;
+    NSImage *preview = [picture thumbnail];
+    if (!preview) {
+        [log finish:FError];
+        [self alert:FolioString(@"cover.openError") text:FolioString(@"cover.check") operation:log.identifier];
+        return NO;
+    }
+    [log stage:FSelect];
+    [log finish:FSuccess];
+    self.removeCover = NO;
+    self.coverPreview.image = preview;
+    self.coverOwner = nil;
+    self.cover = u;
+    self.coverLabel.stringValue = u.lastPathComponent;
+    self.coverLabel.toolTip = u.path;
+    self.clear.enabled = YES;
+    return YES;
+}
+- (void)clearCover:(id)s {
+    self.removeCover = NO;
+    self.coverPreview.image = nil;
+    self.coverOwner = nil;
+    self.cover = nil;
+    self.coverLabel.toolTip = nil;
+    self.coverLabel.stringValue = FolioString(@"cover.auto");
+    self.clear.enabled = NO;
+    if (self.epubInput) [self showOriginalCover];
+}
+- (void)reveal:(id)s {
+    if (self.last)
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ self.last ]];
+}
+- (void)showStatus:(NSString *)key {
+    self.status.identifier = key;
+    self.status.stringValue = FolioString(key);
+}
+- (void)setConverting:(BOOL)b {
+    if (b) {
+        self.conversionProgress.hidden = NO;
+        [self.conversionProgress startAnimation:nil];
+    } else {
+        [self.conversionProgress stopAnimation:nil];
+        self.conversionProgress.hidden = YES;
+    }
+}
+- (void)setWorking:(BOOL)b {
+    self.busy = b;
+    self.galleryButton.enabled = !b && self.pictures.count > 0;
+    self.choose.enabled = self.selectCover.enabled = self.lang.enabled = self.network.enabled =
+        self.replacementButton.enabled = !b;
+    self.noCover.enabled = !b;
+    self.lang.enabled = !b && !self.epubInput;
+    self.clear.enabled = !b && (self.cover != nil || self.removeCover);
+    self.clearInput.enabled = !b && self.input != nil;
+    self.convert.enabled = !b && self.input != nil;
+    for (NSTextField *f in self.fields.allValues)
+        f.enabled = !b && !self.epubInput;
+    if (!b) {
+        [self setConverting:NO];
+        self.cancelExport.hidden = YES;
+        self.cancelExport.enabled = YES;
+        self.writeAccepted = NO;
+        FolioImageJob *completed = self.job;
+        if (completed && completed == self.prepared)
+            [completed resetCancellationAfterCompletion];
+        else if (completed)
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                [completed discardAfterCompletion];
+            });
+        self.job = nil;
+        if (self.closeWhenDone) {
+            self.closeWhenDone = NO;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.win performClose:nil];
+            });
+        }
+    }
+}
+- (void)cancelExport:(id)sender {
+    if (self.scanning) {
+        [self forgetPictures];
+        self.convert.enabled = YES;
+        [self showStatus:@"status.skipped"];
+        return;
+    }
+    if (!self.busy || self.writeAccepted)
+        return;
+    if (self.job) {
+        [self.job cancel];
+        self.cancelExport.enabled = NO;
+        [self showStatus:@"status.cancelling"];
+    }
+    NSWindow *sheet = self.win.attachedSheet;
+    if (sheet)
+        [self.win endSheet:sheet returnCode:NSModalResponseCancel];
+}
+- (void)showReport:(NSArray<NSString *> *)lines
+             retry:(BOOL)retry
+        completion:(void (^)(NSModalResponse))completion {
+    NSAlert *a = [NSAlert new];
+    BOOL sizeReport = self.publication != nil && !retry;
+    a.messageText = sizeReport ? FolioString(@"budget.title") : FolioString(@"report.title");
+    if (lines.count <= 7)
+        a.informativeText = [lines componentsJoinedByString:@"\n"];
+    else {
+        a.informativeText = lines.firstObject;
+        a.accessoryView = reportView([lines componentsJoinedByString:@"\n"]);
+    }
+    [a addButtonWithTitle:sizeReport ? FolioString(@"budget.save") : FolioString(@"report.save")];
+    if (retry)
+        [a addButtonWithTitle:FolioString(@"report.retry")];
+    [a addButtonWithTitle:FolioString(@"action.cancel")];
+    a.buttons[0].keyEquivalent = @"";
+    a.buttons.lastObject.keyEquivalent = @"\e";
+    [a beginSheetModalForWindow:self.win completionHandler:completion];
+}
+- (void)runExport:(NSURL *)source
+               to:(NSURL *)dest
+            cover:(NSURL *)cover
+          options:(FolioExportOptions *)options
+              job:(FolioImageJob *)job {
+    self.cancelExport.title = FolioString(@"action.cancel");
+    Publication *publication = self.publication;
+    BOOL remove = self.removeCover;
+    NSUInteger round = ++self.exportSeq;
+    [self showStatus:@"status.build"];
+    self.status.toolTip = nil;
+    self.reveal.hidden = YES;
+    self.cancelExport.hidden = NO;
+    self.cancelExport.enabled = YES;
+    [self setConverting:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *err = nil;
+        NSArray *notes = nil;
+        BookEngine *engine = [BookEngine new];
+        engine.imageJob = job;
+        engine.progress = ^(FolioProgress event) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.busy && self.exportSeq == round && !job.cancelled)
+                    self.status.stringValue = FolioProgressText(event);
+            });
+        };
+        // Wait only on the background worker. The sheet and cancellation remain on the main queue.
+        engine.reviewImages = ^BOOL(FolioImageReview *review) {
+            NSArray *report = review.localizedLines;
+            BOOL retry = review.retryAvailable;
+            dispatch_semaphore_t answer = dispatch_semaphore_create(0);
+            __block BOOL again = NO;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (job.cancelled) {
+                    dispatch_semaphore_signal(answer);
+                    return;
+                }
+                [self setConverting:NO];
+                [self showStatus:@"status.review"];
+                [self showReport:report
+                           retry:retry
+                      completion:^(NSModalResponse result) {
+                          again = retry && result == NSAlertSecondButtonReturn;
+                          if (!again && result != NSAlertFirstButtonReturn)
+                              [job cancel];
+                          if (!job.cancelled)
+                              [self setConverting:YES];
+                          dispatch_semaphore_signal(answer);
+                      }];
+            });
+            dispatch_semaphore_wait(answer, DISPATCH_TIME_FOREVER);
+            return again;
+        };
+        NSError *error = nil;
+        engine.previewOnly = YES;
+        if (publication) {
+            engine.journal = [FolioLog new];
+            [engine.journal stage:FExport];
+            if (![publication saveCopy:dest engine:engine cover:cover remove:remove error:&error])
+                [engine.journal finish:job.cancelled ? FCancel : FError];
+            notes = engine.notes.array;
+        } else {
+            notes = [engine exportBook:source to:dest options:options cover:cover error:&error];
+        }
+        FolioLog *log = engine.journal;
+        err = error.localizedDescription;
+        engine.progress = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (job.cancelled || err) {
+                if (job.cancelled && !err)
+                    [log finish:FCancel];
+                [self showStatus:job.cancelled ? @"status.cancelled" : @"status.exportFailed"];
+                BOOL show = err && !job.cancelled && !self.closeWhenDone;
+                [self setWorking:NO];
+                if (show)
+                    [self alert:FolioString(@"export.error") text:err operation:log.identifier];
+                return;
+            }
+            void (^finish)(BOOL) = ^(BOOL write) {
+                if (!write || job.cancelled) {
+                    [log finish:FCancel];
+                    [job cancel];
+                    [self showStatus:@"status.saveCancelled"];
+                    [self setWorking:NO];
+                    return;
+                }
+                self.writeAccepted = YES;
+                self.cancelExport.enabled = NO;
+                [self showStatus:@"status.writing"];
+                [self setConverting:YES];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    NSError *e = nil;
+                    [log stage:FSave];
+                    BOOL saved = [engine commitArchive:dest exclusive:publication != nil error:&e];
+                    if (saved && log.checked)
+                        [log stage:FWritten];
+                    [log finish:saved ? FSuccess : FError];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (saved) {
+                            self.last = dest;
+                            self.status.stringValue = fmtName(dest.lastPathComponent);
+                            self.status.toolTip = dest.path;
+                            self.reveal.hidden = NO;
+                        } else {
+                            [self showStatus:@"status.writeError"];
+                            if (!self.closeWhenDone)
+                                [self alert:FolioString(@"write.error") text:e.localizedDescription operation:log.identifier];
+                        }
+                        [self setWorking:NO];
+                    });
+                });
+            };
+            if (!notes.count) {
+                finish(YES);
+                return;
+            }
+            [self setConverting:NO];
+            [self showStatus:@"status.notes"];
+            [self showReport:notes
+                       retry:NO
+                  completion:^(NSModalResponse rr) {
+                      finish(rr == NSAlertFirstButtonReturn);
+                  }];
+        });
+    });
+}
+- (FolioExportOptions *)exportOptions {
+    NSMutableDictionary *m = [NSMutableDictionary dictionary];
+    for (NSString *k in self.fields)
+        m[k] = self.fields[k].stringValue;
+    m[@"language"] = self.lang.selectedItem.representedObject ?: @"en";
+    FolioExportOptions *options = [FolioExportOptions new];
+    options.network = !self.epubInput && self.network.state == NSControlStateValueOn;
+    options.allowPlaceholders = YES;
+    options.replacementDirectory = self.replacementDir;
+    options.metadata = m;
+    return options;
+}
+- (void)save:(id)sender {
+    if (self.busy || !self.input || !self.convert.enabled)
+        return;
+    NSSavePanel *p = NSSavePanel.savePanel;
+    p.allowedContentTypes = @[ [UTType typeWithFilenameExtension:@"epub"] ];
+    p.canCreateDirectories = YES;
+    NSString *name = [self.fields[@"title"].stringValue stringByReplacingOccurrencesOfString:@"/"
+                                                                                  withString:@"-"];
+    p.nameFieldStringValue = [(name.length ? name : FolioString(@"save.defaultName")) stringByAppendingPathExtension:@"epub"];
+    if (self.epubInput) {
+        p.nameFieldStringValue = [self.input.lastPathComponent.stringByDeletingPathExtension
+                                  stringByAppendingString:@" - Folio.epub"];
+        p.message = FolioString(@"epub.new");
+    }
+    [self setWorking:YES];
+    [p beginSheetModalForWindow:self.win
+              completionHandler:^(NSModalResponse r) {
+                  if (r != NSModalResponseOK) {
+                      [self setWorking:NO];
+                      return;
+                  }
+                  FolioExportOptions *options = [self exportOptions];
+                  self.job = self.prepared ?: [FolioImageJob new];
+                  [self runExport:self.input to:p.URL cover:self.cover options:options job:self.job];
+              }];
+}
+static NSString *fmtName(NSString *name) { return [FolioString(@"status.saved") stringByAppendingString:name]; }
+@end

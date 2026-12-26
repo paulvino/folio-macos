@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Offline regression: invokes the installed app's executable and reads the actual ZIP/OPF/XHTML."""
+import base64, json, os, pathlib, shutil, struct, subprocess, sys, tempfile, unittest, zipfile, zlib
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+APP=pathlib.Path(os.environ.get("FOLIO_BINARY",str(ROOT/"dist/Folio.app/Contents/MacOS/Folio")))
+OPF="{http://www.idpf.org/2007/opf}";H="{http://www.w3.org/1999/xhtml}";DC="{http://purl.org/dc/elements/1.1/}";N="{http://www.daisy.org/z3986/2005/ncx/}"
+def png():
+    def chunk(t,d):return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\x00\x90\xb0\xd0'*0+b'\x00'+b'\x90\xb0\xd0'*2+b'\x00'+b'\x50\x70\x90'*2))+chunk(b'IEND',b'')
+class Books(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.p=pathlib.Path(self.tmp.name)/"Книга";self.p.mkdir();self.i=self.p/"index.html";self.o=self.p/"book.epub"
+        (self.p/"рисунки").mkdir();self.pic=self.p/"рисунки/тест 1.png";self.pic.write_bytes(png())
+    def html(self,body,head='',chaptered=False,after=''):
+        preface='<div id="preface"><h2 class="toc-heading">Preface</h2><p class="message"><a href="https://archiveofourown.org/works/123">Source</a></p><div class="meta"><h1>Книга</h1><div class="byline">by <a rel="author">Автор</a></div></div></div>'
+        chapters=body if chaptered else '<h2 class="toc-heading">Книга</h2><div class="userstuff">'+body+'</div>'
+        self.i.write_text('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Пример</title>'+head+'</head><body>'+preface+'<div id="chapters" class="userstuff">'+chapters+'</div>'+after+'</body></html>')
+    def runapp(self,*extra,ok=True):
+        r=subprocess.run([APP,'--convert',self.i,self.o,*extra],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        self.assertEqual(r.returncode==0,ok,r.stderr);return r
+    def read(self):
+        with zipfile.ZipFile(self.o) as z:
+            self.assertIsNone(z.testzip());self.assertEqual(z.infolist()[0].filename,'mimetype');self.assertEqual(z.infolist()[0].compress_type,0);self.assertEqual(z.read('mimetype'),b'application/epub+zip')
+            d={n:z.read(n) for n in z.namelist() if not n.endswith('/')}
+        for n,b in d.items():
+            if n.endswith(('.xml','.xhtml','.opf','.ncx')):ET.fromstring(b)
+        op=ET.fromstring(d['EPUB/content.opf']);mf=op.find(OPF+"manifest");self.assertTrue(all('EPUB/'+m.attrib['href'] in d for m in mf))
+        nav=ET.fromstring(d['EPUB/nav.xhtml']);toc,pages=nav.findall(H+'body/'+H+'nav')
+        self.assertEqual(pages.get('{http://www.idpf.org/2007/ops}type'),'page-list')
+        self.assertEqual(pages.get('hidden'),'hidden')
+        manifest={m.get('id'):m.get('href') for m in mf}
+        expected=[]
+        for item in op.find(OPF+'spine'):
+            file=manifest[item.get('idref')]
+            if file=='cover.xhtml':continue
+            doc=ET.fromstring(d['EPUB/'+file])
+            ids=[e.get('id') for e in doc.iter() if e.get('id')]
+            self.assertEqual(len(ids),len(set(ids)))
+            marks=[e for e in doc.iter() if e.get('role')=='doc-pagebreak']
+            self.assertTrue(marks)
+            for e in marks:
+                self.assertEqual(e.get('title'),str(len(expected)+1))
+                expected.append((file+'#'+e.get('id'),e.get('title')))
+        self.assertEqual([(a.get('href'),a.text) for a in pages.iter(H+'a')],expected)
+        nav=toc
+        aa=nav.findall('.//'+H+'a');nc=ET.fromstring(d['EPUB/toc.ncx']);self.assertEqual(len(aa),len(nc.findall('.//'+N+'navPoint')))
+        for a in aa:
+            file,_,frag=a.get("href").partition("#");page=ET.fromstring(d['EPUB/'+file])
+            if frag:self.assertIn(unquote(frag),[e.get("id") for e in page.iter()])
+        return d,op,nav
+    def test_pagination(self):
+        text='я'*1849+'😀'+'字'*3900+' & конец'
+        self.html('<p id="folio-page-2">'+text.replace('&','&amp;')+'</p>')
+        self.runapp()
+        d,_,_=self.read()
+        doc=ET.fromstring(d['EPUB/chapter-0001.xhtml'])
+        p=doc.find(".//*[@id='folio-page-2']")
+        self.assertEqual(''.join(p.itertext()),text)
+        self.assertEqual(len(p.findall(H+'span')),3)
+    def test_wip_download(self):
+        self.html('<p>Unfinished chapter</p>')
+        self.i.write_text(self.i.read_text().replace('<div class="meta">','<div class="meta"><dl><dt>Chapters:</dt><dd>1/?</dd></dl>'))
+        self.assertIn('1/?', self.i.read_text())
+        self.runapp()
+        files, _, _ = self.read()
+        self.assertIn(b'Unfinished chapter', files['EPUB/chapter-0001.xhtml'])
+        self.assertNotIn('EPUB/chapter-0002.xhtml', files)
+
+    def test_pagination_fragmented_text(self):
+        # Fill through page 513 (preface is 1, chapter heading is five characters).
+        prefix='я'*(512*1850-len('Книга'))
+        self.html('<p>'+prefix+'</p>'+'<em>слово </em>'*1500+'<p>конец</p>')
+        self.runapp()
+        d,_,_=self.read()
+        body=ET.fromstring(d['EPUB/chapter-0001.xhtml']).find(H+'body')
+        pages={}
+        def visit(node):
+            if node.get('role')=='doc-pagebreak':
+                pages[int(node.get('title'))]=[]
+            if node.text:
+                pages[next(reversed(pages))].append(node.text)
+            for child in node:
+                visit(child)
+                if child.tail:
+                    pages[next(reversed(pages))].append(child.tail)
+        visit(body)
+        chunks=[''.join(parts) for parts in pages.values()]
+        self.assertEqual(''.join(chunks),'Книга'+prefix+'слово '*1500+'конец')
+        self.assertEqual(len(''.join(pages[513])),1850)
+        self.assertTrue(''.join(pages[514]).startswith('слово ' * 300))
+        self.assertTrue(all(0<len(chunk)<=1930 for chunk in chunks))
+    def test_pagination_short_lines(self):
+        for html in ('<p>Да.</p>'*160, '<p>'+'<br>'.join(['Да.']*160)+'</p>'):
+            with self.subTest(html=html[:12]):
+                self.html(html)
+                self.runapp()
+                d,_,_=self.read()
+                body=ET.fromstring(d['EPUB/chapter-0001.xhtml']).find(H+'body')
+                self.assertEqual(''.join(body.itertext()),'Книга'+'Да.'*160)
+                self.assertEqual(len(body.findall(".//*[@role='doc-pagebreak']")),4)
+    def test_explicit_and_formatting_assets_metadata(self):
+        (self.p/"css").mkdir();(self.p/"css/theme.css").write_text('@import "inner.css"; .a{font-weight:bold}')
+        (self.p/"css/inner.css").write_text(".pic{background-image:url('../рисунки/тест%201.png')}")
+        self.html('<nav id="toc"><ol><li><a href="#главное">Моя глава</a><ul><li><a href="#part">Подраздел</a></li></ul></li></ol></nav><h1 id="главное">Иной заголовок</h1><p id="part">Текст <strong>жирный</strong> <em>курсив</em></p><img src="рисунки/тест%201.png" alt="Рисунок"><table><tr><td>12</td></tr></table>','<link rel="stylesheet" href="css/theme.css">')
+        self.runapp('--title','Проверка & тест','--author','Автор','--language','ru','--publisher','Дом')
+        d,op,nav=self.read();self.assertEqual([x.text for x in nav.iter(H+'a')],['Preface','Книга']);self.assertEqual(op.find('.//'+DC+'title').text,'Проверка & тест');self.assertEqual(op.find('.//'+DC+'creator').text,'Автор')
+        self.assertIn(self.pic.read_bytes(),d.values());self.assertIn(b'background-image:url("asset-',b''.join(v for k,v in d.items() if k.endswith('.css')))
+        page=ET.fromstring(d['EPUB/chapter-0001.xhtml']);self.assertIsNotNone(page.find('.//'+H+'strong'));self.assertIsNotNone(page.find('.//'+H+'table'));self.assertFalse(any(x.get("properties")=="cover-image" for x in op.iter()))
+    def test_skip_missing_images_preserve_text_and_ids(self):
+        self.html('<p>Before<img alt=""><img src=" " id="x" alt="A &amp; B">'
+                  '<img src="absent.png" alt="Missing"><img src="рисунки/тест%201.png">'
+                  '<a href="#x">After</a></p>')
+        result = self.runapp('--allow-placeholders')
+        self.assertIn('usable source: 3', result.stderr)
+        d, _, _ = self.read()
+        root = ET.fromstring(d['EPUB/chapter-0001.xhtml'])
+        self.assertEqual(len(list(root.iter(H+'img'))), 1)
+        self.assertEqual(root.find(".//*[@id='x']").text, "A & B")
+        self.assertIn('Missing', ''.join(root.itertext()))
+        self.assertNotIn(b'folio-unavailable', d['EPUB/chapter-0001.xhtml'])
+
+    def test_ao3_routes(self):
+        self.html('<a href="/users/name">User</a><a href="/tags/X%20Y?q=1#test">Tag</a>'
+                  '<a href="/works/123#here">Here</a><p id="here">Target</p>'
+                  '<a href="/Users/private/file">Disk</a><a href="file:///tmp/file">File</a>'
+                  '<a href="/users/../private">Traversal</a>')
+        self.runapp()
+        d, _, _ = self.read()
+        links = {a.text:a.get('href') for a in ET.fromstring(d['EPUB/chapter-0001.xhtml']).iter(H+'a')}
+        self.assertEqual(links, {'User':'https://archiveofourown.org/users/name',
+            'Tag':'https://archiveofourown.org/tags/X%20Y?q=1#test','Here':'chapter-0001.xhtml#here',
+            'Disk':None,'File':None,'Traversal':None})
+
+    def test_automatic_cover_only_at_start(self):
+        from test_gallery import png as portrait
+        (self.p/'title.png').write_bytes(portrait(501,800))
+        img = '<p> <img src="title.png"></p>'
+        for body, expected in [(img+'Text', True), ('Text'+img, False), (img+img, False)]:
+            self.html(body)
+            self.runapp()
+            d, op, _ = self.read()
+            self.assertEqual('EPUB/cover.xhtml' in d, expected)
+            self.assertEqual(len([i for i in op.iter() if i.get('properties')=='cover-image']), int(expected))
+        self.html(img)
+        self.runapp('--cover', self.pic)
+        self.assertEqual(self.read()[0]['EPUB/cover.png'],self.pic.read_bytes())
+        old = self.o.read_bytes()
+        (self.p/'bad.avif').write_bytes(b'bad')
+        self.runapp('--cover',self.p/'bad.avif',ok=False)
+        self.assertEqual(old,self.o.read_bytes())
+
+    def test_manual_cover(self):
+        self.html('<h1>Глава</h1>');self.runapp('--cover',self.pic);d,op,nav=self.read();cv=[x for x in op.iter() if x.get("properties")=="cover-image"];self.assertEqual(len(cv),1);self.assertEqual(d["EPUB/"+cv[0].get('href')],self.pic.read_bytes())
+    def test_existing_explicit_cover(self):
+        self.html('<h1>Глава</h1>','<link rel="cover" href="рисунки/тест%201.png">');self.runapp();d,op,nav=self.read();self.assertTrue(any(x.get('properties')=='cover-image' for x in op.iter()))
+    def test_cross_document_notes_and_embedded_image(self):
+        image=base64.b64encode(png()).decode()
+        self.html('<div class="meta group"><h2 class="heading">Первая</h2></div><div class="userstuff"><p id="text">One</p><a href="#%D1%81%D0%BD%D0%BE%D1%81%D0%BA%D0%B0">Next</a><img src="data:image/png;base64,'+image+'"></div><div class="meta group"><h2 class="heading">Вторая</h2></div><div class="userstuff"><p id="сноска"><a href="index.html#text">назад</a></p></div>',chaptered=True)
+        self.runapp();d,op,nav=self.read();self.assertIn('EPUB/chapter-0002.xhtml',d);self.assertIn(b'chapter-0001.xhtml#text',d['EPUB/chapter-0002.xhtml']);self.assertIn(b'chapter-0002.xhtml#%D1%81',d['EPUB/chapter-0001.xhtml']);self.assertIn(png(),d.values())
+    def test_atomic_error_missing_picture(self):
+        self.html('<img src="нет.png">');self.o.write_bytes(b'old');self.runapp(ok=False);self.assertEqual(self.o.read_bytes(),b'old')
+    def test_outside_and_missing_anchor(self):
+        self.html('<img src="../private.png">');self.runapp(ok=False);self.assertFalse(self.o.exists());self.html('<a href="#orphan">link</a>');self.runapp(ok=False);self.assertFalse(self.o.exists())
+    def test_ao3_35(self):
+        parts=[]
+        for i in range(1,36):
+            parts.append(f'<div class="meta group"><h2 class="heading">Глава {i}</h2></div><div class="userstuff"><h3>Условная книга</h3><p id="line-{i}"><a href="#endnotes{i}">сноска</a></p></div><div class="meta" id="endnotes{i}"><h3>Chapter Notes</h3><a href="#line-{i}">Назад</a></div>')
+        self.html(''.join(parts),chaptered=True,after='<div id="afterword"><h2 class="toc-heading">Afterword</h2><div class="meta"><p>Closing</p></div></div>')
+        self.runapp();d,op,nav=self.read()
+        self.assertEqual([a.text for a in nav.iter(H+'a')],['Preface']+[f'Глава {i}' for i in range(1,36)]+['Afterword'])
+        self.assertIn(b'chapter-0035.xhtml#line-35',d['EPUB/chapter-0035.xhtml'])
+    def test_self_contained_svg_css(self):
+        svg=self.p/"picture.svg";self.html('<img alt="вектор" src="picture.svg">');svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="a"/></defs><style>.x{fill:url(#a)}</style><path class="x" d="M0 0h1"/></svg>')
+        self.runapp();self.read();good=self.o.read_bytes()
+        for bad in ['<style>.x{fill:url(https://example.invalid/x)}</style>','<animate attributeName="href" to="https://example.invalid/x"/>','<path style="fill:url(#a);stroke:url(other.svg)"/>','<?xml-stylesheet type="text/css" href="external.css"?>']:
+            svg.write_text('<svg xmlns="http://www.w3.org/2000/svg">'+bad+'</svg>');self.runapp(ok=False);self.assertEqual(self.o.read_bytes(),good)
+    def test_meta_cover_existing_body(self):
+        self.html('<img id="front" alt="cover" src="рисунки/тест%201.png"><p>Книга</p>','<meta name="cover" content="#front">');self.runapp();d,op,nav=self.read();self.assertFalse('EPUB/cover.xhtml' in d);self.assertEqual(len([x for x in op.iter() if x.get('properties')=='cover-image']),1)
+    def test_external_policy_offline_and_links(self):
+        self.html('<p><a href="https://example.invalid/page?q=1">Обычная ссылка</a></p><img id="missing" src="https://example.invalid/illusion" align="center" width="600" alt="Рисунок">','<style>@import url("https://example.invalid/s.css") print; p{font-size:12px}</style>')
+        self.runapp(ok=False);self.assertFalse(self.o.exists())
+        r=self.runapp('--allow-placeholders');self.assertIn('Unavailable external resources: 1',r.stderr);self.assertIn('CSS import',r.stderr)
+        d,op,nav=self.read();h=ET.fromstring(d['EPUB/chapter-0001.xhtml']);self.assertEqual(h.find('.//'+H+'a').get('href'),'https://example.invalid/page?q=1');span=h.find(".//*[@id='missing']");self.assertEqual(span.get('id'),'missing');self.assertIn('Изображение недоступно',span.text)
+        self.assertNotIn(b's.css',d['EPUB/chapter-0001.xhtml'])
+        self.html('<img alt="local" src="https://127.0.0.1/private">');self.runapp('--download-images','--allow-placeholders')
+    def test_ao3_metadata_and_language_default(self):
+        self.html('<div class="meta group"><h2 class="heading">Первая</h2></div><div class="userstuff"><p align="center">1</p><h3><a rel="author">Переводчик</a></h3></div>',chaptered=True)
+        self.runapp();d,op,nav=self.read();self.assertEqual([x.text for x in nav.iter(H+'a')],['Preface','Первая']);self.assertEqual(op.find('.//'+DC+'title').text,'Книга');self.assertEqual(op.find('.//'+DC+'creator').text,'Автор');self.assertEqual(op.find('.//'+DC+'language').text,'en')
+        self.assertIn(b'text-align:center;',d['EPUB/chapter-0001.xhtml']);self.assertNotIn(b'align=',d['EPUB/chapter-0001.xhtml'])
+    def test_reading_typography_has_no_opt_out(self):
+        self.html('<p><strong>Текст</strong></p><blockquote class="userstuff">Примечание</blockquote>','<style>#chapters,.userstuff{font-family:"Nimbus Roman No9 L","Times New Roman",serif;padding:1em}</style>')
+        self.runapp();d,op,nav=self.read();css=d["EPUB/folio-reading.css"]
+        for rule in (b'margin: 0 5pt', b'font: 1em serif', b'font-family: serif', b'page-break-after: avoid', b'white-space: pre-wrap'):
+            self.assertIn(rule, css)
+        self.assertNotIn(b'url(', css)
+        self.assertIn(b'max-width: 100%', d['EPUB/folio-base.css'])
+        html=d['EPUB/chapter-0001.xhtml'];self.assertIn(b'folio-reading folio-ao3',html);self.assertIn(b'<strong>',html)
+        self.runapp('--source-typography',ok=False)
+    def test_numbered_local_image_replacements(self):
+        folder=self.p/'local_images';folder.mkdir();(folder/'2.png').write_bytes(png())
+        self.html('<img alt="first" src="https://example.invalid/a"><img alt="second" src="https://example.invalid/b">')
+        r=self.runapp('--local-images',folder,'--allow-placeholders');self.assertIn('Image #1',r.stderr);self.assertNotIn('Image #2',r.stderr)
+        d,op,nav=self.read();self.assertIn(png(),d.values());self.assertNotIn(b'example.invalid',d['EPUB/chapter-0001.xhtml'])
+    def test_large_png_and_jpeg_optimization(self):
+        import random
+        rng=random.Random(44);w,h=2160,1440
+        def chunk(t,d):return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+        src=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\x00'+rng.randbytes(w*4) for _ in range(h)),1))+chunk(b'IEND',b'')
+        large=self.p/'large.png';large.write_bytes(src)
+        jpg=self.p/'large.jpg';subprocess.run(['/usr/bin/sips','-s','format','jpeg','-s','formatOptions','100',large,'--out',jpg],check=True,capture_output=True)
+        self.html('<img src="large.png" alt="Photo"><img src="large.jpg" alt="Photo">')
+        self.runapp('--cover',large);d,op,nav=self.read()
+        out=d['EPUB/asset-00001.png'];cw,ch,_,alpha=struct.unpack('>IIBB',out[16:26]);self.assertEqual(alpha,6);self.assertLess(len(out),len(src));self.assertLessEqual(max(cw,ch),1200);self.assertAlmostEqual(cw/ch,w/h,places=2)
+        out=d['EPUB/cover.png'];cw,ch,_,alpha=struct.unpack('>IIBB',out[16:26]);self.assertEqual(alpha,6);self.assertLess(len(out),len(src));self.assertLessEqual(max(cw,ch),1200)
+        out=d['EPUB/asset-00002.jpg'];self.assertTrue(out.startswith(b'\xff\xd8'));self.assertLess(len(out),jpg.stat().st_size)
+        self.runapp('--cover',jpg);d,op,nav=self.read();self.assertTrue(d['EPUB/cover.jpg'].startswith(b'\xff\xd8'));self.assertLess(len(d['EPUB/cover.jpg']),jpg.stat().st_size)
+    def test_reject_generic_saved_web_and_corrupt_local(self):
+        self.i.write_text('<html><head><title>Saved</title></head><body><div id="workskin"><div id="chapters"><p>Not a download</p></div></div></body></html>')
+        self.o.write_bytes(b'old');r=self.runapp('--download-images',ok=False);self.assertIn('Download',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')
+        self.pic.write_bytes(png()[:31]);self.html('<img src="рисунки/тест%201.png" alt="damage">')
+        r=self.runapp(ok=False);self.assertIn('Damaged image',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')
+    def test_link_to_stripped_element_is_not_silently_emitted(self):
+        self.html('<a href="#dead">invalid target</a><script id="dead"></script>')
+        self.runapp(ok=False)
+if __name__=='__main__':unittest.main(verbosity=2)

@@ -1,0 +1,347 @@
+#import "EnginePrivate.h"
+#import "PublicationZIP.h"
+@implementation FolioExportOptions
++ (instancetype)optionsFromDictionary:(NSDictionary *)values {
+    FolioExportOptions *options = [FolioExportOptions new];
+    options.network = [values[@"_network"] boolValue];
+    options.allowPlaceholders = [values[@"_allowPlaceholders"] boolValue];
+    if ([values[@"_replacements"] length])
+        options.replacementDirectory = [NSURL fileURLWithPath:values[@"_replacements"] isDirectory:YES];
+    NSMutableDictionary *m = [values mutableCopy];
+    [m removeObjectsForKeys:@[ @"_network", @"_allowPlaceholders", @"_replacements" ]];
+    options.metadata = m;
+    return options;
+}
+@end
+static NSUInteger chapterCount(NSArray *parts) {
+    NSUInteger count = 0;
+    for (FolioPart *part in parts)
+        if ([part.role isEqual:@"chapter"])
+            count++;
+    return count;
+}
+@implementation BookEngine
++ (NSDictionary *)suggestMetadata:(NSURL *)u {
+    return [self suggestMetadata:u operation:nil];
+}
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op {
+    return [self suggestMetadata:u operation:op journal:[FolioLog new]];
+}
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log {
+    [log stage:FRead];
+    FResult result = FError;
+    @try {
+        NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+        if (op.cancelled)
+            return @{};
+        [log inputBytes:d.length];
+        [log stage:FParse];
+        xmlDocPtr x = parseHTML(d, u);
+        @try {
+            if (op.cancelled)
+                return @{};
+            [log chapters:chapterCount(planAO3(x, op)[@"parts"])];
+            NSDictionary *metadata = op.cancelled ? @{} : metaFrom(x);
+            result = FSuccess;
+            return metadata;
+        } @finally {
+            xmlFreeDoc(x);
+        }
+    } @catch (NSException *e) {
+        return @{@"_ao3Error" : e.reason ?: FolioString(@"ao3.instructions")};
+    } @finally {
+        [log finish:op.cancelled ? FCancel : result];
+    }
+}
+- (void)note:(NSString *)msg {
+    [self.notes addObject:msg];
+}
+- (NSURL *)local:(NSString *)ref at:(NSURL *)from {
+    NSString *p = ref.stringByRemovingPercentEncoding ?: ref;
+    if ([p hasPrefix:@"/"] || [p hasPrefix:@"~"] || [p containsString:@"\\"])
+        fail(fmt(FolioString(@"link.local"), ref));
+    NSURL *u =
+        child(from.URLByDeletingLastPathComponent, p).URLByStandardizingPath.URLByResolvingSymlinksInPath;
+    if (![key(u) hasPrefix:[key(self.base) stringByAppendingString:@"/"]])
+        fail(fmt(FolioString(@"link.outside"), ref));
+    return u;
+}
+- (void)resetRender {
+    self.assets = [NSMutableDictionary dictionary];self.imageDigests=[NSMutableDictionary dictionary];
+    self.media = [NSMutableDictionary dictionary];
+    self.props = [NSMutableDictionary dictionary];
+    self.notes = [NSMutableOrderedSet orderedSet];
+    self.missingIDs = [NSMutableDictionary dictionary];
+    self.renderedIds = [NSMutableDictionary dictionary];
+    self.links = [NSMutableArray array];
+    self.nassets = 0;
+    self.total = 0;
+    self.remoteFailures = 0;
+    self.remote403 = 0;
+    self.skippedImages = 0;
+    self.imageCount = 0;
+    self.resolvingLinks = NO;
+    self.automaticCover = NULL;
+    self.automaticAsset = nil;
+    self.sourceCover = nil;
+    self.sourceCoverVisible = NO;
+    self.localApplied = 0;
+    for (FolioPart *p in self.parts)
+        self.props[p.file] = [NSMutableSet set];
+}
+- (void)validateCancelled {
+    if (self.imageJob.cancelled)
+        fail(FolioString(@"engine.cancelled"));
+}
+- (NSArray *)convert:(NSURL *)input to:(NSURL *)out metadata:(NSDictionary *)user cover:(NSURL *)cover {
+    return [self build:input to:out options:[FolioExportOptions optionsFromDictionary:user] cover:cover];
+}
+- (NSArray *)exportBook:(NSURL *)input
+                     to:(NSURL *)out
+                options:(FolioExportOptions *)options
+                  cover:(NSURL *)cover
+                  error:(NSError **)error {
+    @try {
+        return [self build:input to:out options:options cover:cover];
+    } @catch (NSException *e) {
+        if (error)
+            *error = [NSError errorWithDomain:@"app.folio.export"
+                                         code:self.imageJob.cancelled ? NSUserCancelledError : 1
+                                     userInfo:@{NSLocalizedDescriptionKey : e.reason ?: FolioString(@"engine.exportError")}];
+        return nil;
+    }
+}
+- (void)reuseDownloads:(FolioImageJob *)previous {
+    self.previousDownloads = previous;
+}
+- (NSArray<FolioPicture *> *)preparePictures:(NSURL *)input options:(FolioExportOptions *)options
+                                      error:(NSError **)error {
+    self.collectingPictures = NO;
+    self.pictures = [NSMutableArray array];
+    self.pictureHashes = [NSMutableSet set];
+    @try {
+        return [self build:input to:nil options:options cover:nil];
+    } @catch (NSException *exception) {
+        if (error)
+            *error = [NSError errorWithDomain:@"app.folio.pictures" code:1
+                                     userInfo:@{NSLocalizedDescriptionKey:exception.reason ?: FolioString(@"engine.readError")}];
+        return nil;
+    } @finally {
+        self.pictures = nil;
+        self.pictureHashes = nil;
+    }
+}
+- (NSArray *)build:(NSURL *)input to:(NSURL *)out options:(FolioExportOptions *)options cover:(NSURL *)cover {
+    FolioLog *log = self.journal = [FolioLog new];
+    [log stage:self.pictures ? FGallery : FExport];
+    @try {
+        if (cover)
+            [log stage:FSelect];
+        [log stage:FRead];
+        NSArray *items = [self assemble:input to:out options:options cover:cover];
+        if (self.pictures) {
+            [self validateCancelled];
+            if (!items.count && self.imageCount)
+                log.partial = YES;
+            [log stage:FPrepared];
+            [log finish:items.count || log.partial ? FSuccess : FSkip];
+        } else if (!self.previewOnly) {
+            if (log.checked)
+                [log stage:FWritten];
+            [log finish:FSuccess];
+        }
+        return items;
+    } @catch (NSException *exception) {
+        [log finish:self.imageJob.cancelled ? FCancel : FError];
+        @throw;
+    }
+}
+- (NSArray *)assemble:(NSURL *)input to:(NSURL *)out options:(FolioExportOptions *)options cover:(NSURL *)cover {
+    FolioLog *log = self.journal;
+    NSDictionary *user = options.metadata ?: @{};
+    if (self.progress)
+        self.progress((FolioProgress){ .stage = FolioRead });
+    if (!extBook(input))
+        fail(FolioString(@"ao3.instructions"));
+    if (!self.pictures && ![out.pathExtension.lowercaseString isEqual:@"epub"])
+        fail(FolioString(@"engine.extension"));
+    if (!self.imageJob)
+        self.imageJob = [FolioImageJob new];
+    [self validateCancelled];
+    self.reviewed = NO;
+    self.mayHaveAssets = NO;
+    self.replacementNames = nil;
+    self.original = input;
+    self.base = input.URLByDeletingLastPathComponent;
+    self.network = options.network;
+    self.allowPlaceholders = options.allowPlaceholders;
+    self.manualCover = cover != nil;
+    self.replacementDir = options.replacementDirectory;
+    self.referenceTypography = YES;
+    if (self.replacementDir) {
+        self.replacementDir = self.replacementDir.URLByResolvingSymlinksInPath;
+        NSMutableDictionary *index = [NSMutableDictionary dictionary];
+        for (NSString *file in [[NSFileManager.defaultManager
+                 contentsOfDirectoryAtPath:self.replacementDir.path
+                                     error:NULL] sortedArrayUsingSelector:@selector(compare:)]) {
+            if ([@[ @"jpg", @"jpeg", @"png" ] containsObject:file.pathExtension.lowercaseString])
+                index[file.lowercaseString] = file;
+        }
+        self.replacementNames = index;
+    }
+    NSData *d = [NSData dataWithContentsOfURL:input options:NSDataReadingMappedIfSafe error:NULL];
+    [log inputBytes:d.length];
+    [log stage:FParse];
+    xmlDocPtr xml = parseHTML(d, input);
+    NSURL *tmp = nil;
+    @try {
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(d.bytes, (CC_LONG)d.length, digest);
+        NSData *hash = [NSData dataWithBytes:digest length:sizeof digest];
+        if (self.imageJob.sourceHash && ![self.imageJob.sourceHash isEqual:hash])
+            fail(FolioString(@"engine.changed"));
+        self.imageJob.sourceHash = hash;
+        NSDictionary *edition = planAO3(xml, nil);
+        self.parts = edition[@"parts"];
+        [log chapters:chapterCount(self.parts)];
+        [log stage:FScan];
+        self.posted = edition[@"url"];
+
+        NSMutableDictionary *m = [metaFrom(xml) mutableCopy];
+        [m addEntriesFromDictionary:user];
+        materialize(self.parts);
+        [self indexParts];
+        if (!trim(m[@"title"]).length)
+            m[@"title"] = edition[@"rootTitle"];
+        NSString *lang = [m[@"language"] isEqual:@"ru"] ? @"ru" : @"en";
+        m[@"language"] = lang;
+        NSString *uuid = [@"urn:uuid:" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
+        xmlNodePtr root = xmlDocGetRootElement(xml);
+        xmlNodePtr head = directTag(root, @"head", nil);
+        FOR_ELEMENTS (el, head ? head->children : NULL) {
+            if (oneOf(tag(el), @[ @"style", @"link", @"meta" ])) {
+                if (![tag(el) isEqual:@"meta"] ||
+                    oneOf(get(el, @"name").lowercaseString, @[ @"cover", @"cover-image", @"epub:cover" ]))
+                    self.mayHaveAssets = YES;
+            }
+        }
+        if (!self.imageJob.planned && (self.pictures || self.network || self.reviewImages) &&
+            (self.mayHaveAssets || get(root, @"style").length)) {
+            if (self.progress)
+                self.progress((FolioProgress){ .stage = FolioScan });
+            self.dry = YES;
+            [self resetRender];
+            self.total = d.length;
+            [self emitParts:root meta:m];
+            self.imageJob.emptyImages = self.skippedImages;
+            self.imageJob.planned = YES;
+        }
+        // Folder changes remap local replacements, keeping successful downloads for unchanged URLs.
+        if (self.previousDownloads && [self.previousDownloads.sourceHash isEqual:hash]) {
+            for (FolioRemoteImage *item in self.imageJob.ordered) {
+                [self validateCancelled];
+                FolioRemoteImage *prior = self.previousDownloads.items[item.ref];
+                if (!prior.saved || item.offered || prior.offered)
+                    continue;
+                [self ensureImageCache];
+                NSURL *file = child(self.imageJob.cacheRoot, prior.saved.lastPathComponent);
+                if (![NSFileManager.defaultManager linkItemAtURL:prior.saved toURL:file error:NULL])
+                    continue;
+                item.saved = file;
+                item.ext = prior.ext;
+                self.imageJob.downloaded += [[[NSFileManager defaultManager] attributesOfItemAtPath:file.path
+                                                                                               error:NULL] fileSize];
+                NSURL *optimized = [file URLByAppendingPathExtension:@"optimized"];
+                if (prior.optimized && [NSFileManager.defaultManager linkItemAtURL:prior.optimized
+                                                                             toURL:optimized error:NULL]) {
+                    item.optimized = optimized;
+                    item.optimizedType = prior.optimizedType;
+                }
+            }
+        }
+        self.previousDownloads = nil;
+        [log stage:FDownload];
+        [self resolveImages];
+        if (self.pictures) {
+            if (!self.collectingPictures) {
+                self.collectingPictures = YES;
+                [log stage:FCollect];
+            }
+            for (FolioRemoteImage *item in self.imageJob.ordered)
+                if (!item.saved && !item.offered)
+                    log.partial = YES;
+            self.imageJob.preparedForExport = YES;
+            for (FolioRemoteImage *item in self.imageJob.ordered) {
+                [self validateCancelled];
+                NSURL *file = item.replacement ?: item.saved;
+                if (file)
+                    @autoreleasepool {
+                        [self collectPicture:[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe
+                                                                     error:NULL] file:file];
+                    }
+            }
+            return [self.pictures sortedArrayUsingComparator:^NSComparisonResult(FolioPicture *a, FolioPicture *b) {
+                if (a.recommended != b.recommended)
+                    return a.recommended ? NSOrderedAscending : NSOrderedDescending;
+                double x = a.width * a.height * (a.height > a.width ? 2.0 : 1.0);
+                double y = b.width * b.height * (b.height > b.width ? 2.0 : 1.0);
+                return x > y ? NSOrderedAscending : x < y ? NSOrderedDescending : NSOrderedSame;
+            }];
+        }
+        [self validateCancelled];
+        if (self.progress)
+            self.progress((FolioProgress){ .stage = FolioRender });
+        [log stage:FRender];
+        self.dry = NO;
+        [self resetRender];
+        self.rasterSources = [NSMutableDictionary dictionary];
+        self.total = d.length;
+        tmp = child([NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES],
+                    fmt(@"Folio-%@", NSUUID.UUID.UUIDString));
+        mkdirp(tmp);
+        self.epub = child(tmp, @"EPUB");
+        mkdirp(self.epub);
+        mkdirp(child(tmp, @"META-INF"));
+        [self emitParts:root meta:m];
+        if (self.skippedImages && (!self.reviewed || self.skippedImages != self.imageJob.emptyImages))
+            [self note:skippedImageReport(self.skippedImages)];
+        if (self.remoteFailures || self.skippedImages)
+            log.partial = YES;
+        [log stage:FPackage];
+        [self writePackage:m cover:cover folder:tmp uuid:uuid];
+        [self validateCancelled];
+        if (self.progress)
+            self.progress((FolioProgress){ .stage = FolioZip });
+        [log stage:FZip];
+        writeText(@"application/epub+zip", child(tmp, @"mimetype"));
+        NSURL *z = child(tmp, @"result.epub");
+        [self zipAt:tmp archive:z args:@[ @"-X", @"-q", @"-0", z.path, @"mimetype" ]];
+        [self zipAt:tmp
+            archive:z
+               args:@[
+                   @"-X", @"-q", @"-6", @"-n", @".jpg:.jpeg:.png:.gif:.webp", @"-r", z.path, @"META-INF",
+                   @"EPUB"
+               ]];
+        [self validateCancelled];
+        NSData *archive = [NSData dataWithContentsOfURL:z options:NSDataReadingMappedIfSafe error:NULL];
+        [self finishArchive:ReadPublicationZIP(archive) original:archive to:out exclusive:NO];
+        if (self.remoteFailures && !self.reviewed)
+            [self.notes
+                insertObject:
+                    [NSString stringWithFormat:FolioString(@"report.missing"),
+                                               (unsigned long)self.remoteFailures,
+                                               self.remote403
+                                                   ? [NSString stringWithFormat:FolioString(@"report.forbidden"),
+                                                                                (unsigned long)self.remote403]
+                                                   : @""]
+                     atIndex:0];
+        return self.notes.array;
+    } @finally {
+        self.rasterSources = nil;
+        self.parts = nil;
+        xmlFreeDoc(xml);
+        if (tmp)
+            [NSFileManager.defaultManager removeItemAtURL:tmp error:NULL];
+    }
+}
+@end
