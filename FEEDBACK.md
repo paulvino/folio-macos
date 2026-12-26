@@ -2,7 +2,7 @@
 
 В исходной конфигурации работают локальные предпросмотр, копирование и сохранение. Сервис не развернут. В приложение не входят ключи, PAT, пароли или авторизация пользователя GitHub. Все поля Feedback публичны. Из Release.plist в пакет переносится только заданный список полей Feedback.plist. После изменения настроек нужна новая сборка.
 
-## Folio 1.10.0 (19) – Beta candidate
+## Folio 1.10.0 (20) – Beta candidate
 
 Help → Report a Problem or Suggest a Feature opens a local preview. Review the text and copy or save it. Cancel closes the preview. The relay and issue links are disabled. Keep books, titles, images, URLs, paths, account details and keys out of a report. A saved report is under your control.
 

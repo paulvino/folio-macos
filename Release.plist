@@ -5,7 +5,7 @@
         <key>Repository</key><string></string>
         <key>PublicKey</key><string></string>
         <key>ArchitectureKey</key><string></string>
-        <key>HighestBuild</key><integer>18</integer>
+        <key>HighestBuild</key><integer>19</integer>
         <key>QAApproved</key><false/>
     </dict>
     <key>Beta</key><dict>
