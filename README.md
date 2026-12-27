@@ -1,130 +1,35 @@
-# Folio 1.10.0 (19) – Beta candidate
+[**English**](README.md) · [**Русский**](README.ru.md)
 
-## English
+# Folio
 
-Folio is developed by paulvino with AI assistance. The [MIT license](LICENSE) covers original Folio contributions only. See [component notices](Resources/Acknowledgments.txt) and the [rights review](Release/RIGHTS.md). Third-party licenses and rights to books and their contents remain separate. Public distribution is pending clearance. The planned beta channel is `paulvino/folio-macos`.
+A free Mac app for turning HTML text into EPUB books and making existing EPUB files smaller. Designed for reading on Kindle and other e-readers.
 
-Folio converts Archive of Our Own (AO3) HTML downloads to EPUB 3. It also opens local reflowable EPUB 2 and 3 books for size optimization and cover changes. The universal build targets macOS 12.0 and later on Apple silicon and Intel. Operation on macOS 12.0 hardware is unverified. Image formats such as AVIF depend on system decoders.
+**[Download Folio Beta (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg)** · [All releases](https://github.com/paulvino/folio-macos/releases)
 
-### Installation
+macOS 12 or later · Apple silicon and Intel.
 
-This beta candidate has an ad hoc signature and lacks Apple notarization. Compare the DMG with SHA256SUMS, quit Folio and drag the app into Applications. Eject the image. Stop if Gatekeeper blocks launch. See [Apple’s guidance](https://support.apple.com/en-us/102445). Builds through 12 require manual replacement. Builds 13 and 14 are test fixtures. Sparkle is bundled with its license. Regular PRIVATE builds have updates disabled. Beta QA builds 17 and 18 use loopback only and must never be distributed. A configured channel offers manual checks with separate opt-ins for scheduled checks and automatic downloads.
+## Features
 
-### Create a book
+- Convert supported HTML files to EPUB, preserving chapters, formatting and available illustrations.
+- Optimize existing EPUB books for a smaller file size.
+- Automatically detect the title and author of works; choose a cover from the book or your own image.
+- Export books up to 24 MB. Folio warns you if a book cannot safely fit.
+- English and Russian interface, in-app beta update checks and local diagnostics.
 
-1. On AO3 choose Download → HTML for a single work, a work in progress or a work with multiple chapters. Drop the download into Folio. Saved browser pages and generic HTML are unsupported. Folio keeps chapter links and notes and adds estimated page markers. Reader pagination may differ.
-2. To work offline, turn off external images **before** choosing HTML. By default the gallery can contact image hosts immediately. They receive image requests. For eligible temporary failures Folio retries once per pass. Use Retry Missing Images as often as needed. Successful images stay available during the job. Review omissions before saving or cancel.
-3. Check title, author and book language. Choose a cover file or a gallery image, then save to a new EPUB. English is the initial interface even on a Russian system. Folio → Interface Language → Русский persists independently of the book language.
+## Installation
 
-### Edit a local EPUB
+1. Download the [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg) directly from GitHub using your browser. Avoid copies sent through messaging apps.
+2. Open the DMG, drag **Folio Beta** into Applications, eject the disk image, then open the installed app.
+3. If macOS warns that the developer cannot be verified, only if you trust the source and accept the risk, open **System Settings → Privacy & Security → Open Anyway** for Folio Beta, then confirm. See [Apple's instructions](https://support.apple.com/en-us/102445).
 
-Drop in a book with a navigation document or NCX. Keep the original cover, choose a file or gallery image, or remove the cover designation. An existing title page can remain in the reading order. An eligible unchanged book is copied byte for byte. Folio preserves the book’s styles and fonts and skips online image retrieval. DRM, loans, fixed layouts, signed books, scripts and multimedia are unsupported.
+## Getting started
 
-Both paths check the **closed ZIP including the cover**. The limit is 24,000,000 bytes inclusive. Raster images may be reduced to 1,200 pixels on the long side or further compressed. If the result cannot fit, export fails and preserves an existing destination. Folio does not send books to a reader.
+Drag an HTML file into Folio. Files with a supported book structure are accepted, rather than arbitrary saved web pages. Check the book details, optionally select a cover, and export. You can also drop in an existing EPUB to optimize it. External illustrations are downloaded if available; missing ones can be retried. To work offline, disable external images before opening the HTML. Folio does not support DRM-protected books.
 
-### Privacy and troubleshooting
+Send the finished EPUB to your reader using your preferred method, such as Send to Kindle. Folio does not send files automatically.
 
-History keeps local operation summaries for up to ten operations and seven days. Review summaries before copying or saving them. Ordinary errors can contain private paths or URLs. The feedback preview works locally. Issue links and direct submission are disabled. About Folio shows the bundle version and build. See Acknowledgments.txt and Sparkle-LICENSE.txt in Contents/Resources. The latter contains the complete Sparkle SDK notices.
+## Feedback
 
-### Command line
+[Report a bug or suggest a feature](https://github.com/paulvino/folio-macos/issues). If something goes wrong, export a diagnostic summary from Folio and review it for private information before attaching it.
 
-Run the executable inside Folio.app/Contents/MacOS. HTML network access requires --download-images.
-
-    Folio --convert work.html result.epub --language en
-    Folio --epub book.epub result.epub --cover photo.png
-    Folio --epub book.epub result.epub --picture 1
-    Folio --epub book.epub result.epub --no-cover
-
-## Русский
-
-Folio преобразует выгрузку Download → HTML с AO3 в EPUB 3 и обрабатывает готовые EPUB 2/3. Поддерживаются одночастные, незавершенные и многоглавные работы. Целевая система – macOS 12.0 и новее, Intel и Apple silicon. Запуск на физическом Mac с 12.0 требует проверки. Кандидат Beta 19 предназначен для проверки и подписан ad hoc. Нотариализация Apple отсутствует. Сверьте SHA256SUMS, закройте Folio, перенесите приложение из DMG в «Программы» и извлеките образ.
-
-При первом запуске интерфейс английский. Для переключения выберите Folio → Interface Language → Русский. Вернуться к английскому можно через Folio → Язык интерфейса → English. Выбор сохраняется и не меняет поле «Язык книги». Системные панели открытия и сохранения оформляет macOS. Версия, сборка и сведения о системных компонентах доступны в Folio → About Folio («О Folio»).
-
-Автор Folio – paulvino. Приложение разработано с помощью ИИ. MIT распространяется только на собственные материалы Folio. Сторонние компоненты и содержимое книг сохраняют свои условия. Текст MIT и сведения о компонентах доступны в окне «О Folio». Полный текст уведомлений Sparkle находится в Contents/Resources/Sparkle-LICENSE.txt.
-
-Размер результата
-------------------
-Для HTML и EPUB предел готового ZIP с обложкой и служебными записями – 24 000 000 байт включительно. Перед сохранением Folio проверяет архив, манифест, порядок чтения, навигацию и локальные ссылки. Файл создается рядом с назначением и переименовывается после успешной записи. При ошибке исходник и прежний результат сохраняются. Новую обложку можно добавить с увеличением размера в пределах лимита. Для EPUB изменение размера показано перед записью в интерфейсе и в stderr после успешной записи CLI.
-
-Растр ограничен 1200 пикселями по длинной стороне. Если книга превышает лимит, Folio пробует Deflate 9 и объединяет идентичные JPEG/PNG только в простых случаях, когда можно перенаправить ссылки. Затем выбирает тяжелые статичные картинки от 96 КиБ в ZIP и от 640 пикселей. До трех проходов JPEG из исходных данных с параметрами ImageIO 0,86 / 0,80 / 0,74 и пределами 1200 / 1080 / 960 пикселей. PNG остается PNG при подборе бюджета, возможен один шаг до 1080 пикселей. Меньшие картинки не увеличиваются. Обработка прекращается при выполнении цели. Лимиты оптимизатора – 120 секунд и 90 секунд процессорного времени, проверяются между операциями. Для каждого растра допускается до 200 кадров и до 50 млн пикселей суммарно, до 16 000 по стороне. Если безопасного результата нет, книга не записывается. Деления на тома и отправки книги нет. EPUBCheck применяется отдельно в тестах.
-
-Готовые книги EPUB
-------------------
-Перетащите локальный .epub в область книги или нажмите «Выбрать файл». Для обычной книги EPUB 2/3 с динамической версткой Folio показывает сведения из OPF только для чтения. Загрузка изображений из сети отключена. Folio не запускает код книги, не открывает ссылки и не вычисляет страницы. Внешние ссылки остаются в книге. Другие программы могут открывать их по своим правилам.
-
-Если EPUB укладывается в ограничения размера и растра, без правок Folio сохраняет побайтовую копию, включая отсутствие обложки. «Сброс» возвращает этот выбор. Можно выбрать файл JPEG/PNG или поддерживаемый macOS AVIF/WebP/GIF, перетащить его на поле обложки или открыть галерею встроенных растровых иллюстраций. Пробел открывает просмотр. Для новой обложки Folio готовит JPEG или PNG до 1200 пикселей по длинной стороне. Иллюстрации в главах остаются на своих местах. «Без обложки» снимает назначение в OPF. Исходная страница остается частью книги, включая ссылки на нее. Folio не добавляет страницу в порядок чтения. При замене обновляется изображение в распознанной отдельной странице обложки без текста. Сложные титульные страницы сохраняются. Отображение обложки в библиотеке Kindle зависит от устройства и обработки книги.
-
-Сохраняйте под новым именем. Для CLI используйте отдельный режим, например
-
-    Folio --epub book.epub copy.epub
-    Folio --epub book.epub changed.epub --cover photo.png
-    Folio --epub book.epub selected.epub --picture 1
-    Folio --epub book.epub plain.epub --no-cover
-
-Нумерация с 1 в порядке галереи. Сначала идет доступная текущая обложка, затем остальные уникальные растровые изображения манифеста. Векторные изображения сохраняются, но не предлагаются в галерее.
-
-Не обрабатываются книги с признаками аренды, DRM, цифровыми подписями или неподдерживаемым шифрованием. Обфускация шрифтов IDPF и Adobe сохраняется без изменения шрифта и идентификатора. Не используйте Folio с одолженными книгами без технических признаков аренды – по файлу их невозможно отличить от собственных. Не поддерживаются несколько вариантов издания, фиксированная верстка, главы вне XHTML, скрипты, аудио, видео, SMIL, удаленные ресурсы манифеста, xml:base и XML с объявлениями сущностей. Нужны nav или NCX, UTF-8 и стандартный ZIP (Store/Deflate, без ZIP64). Ограничения – архив до 256 МиБ, до 10 000 записей, до 320 МиБ суммарно, 64 МиБ на запись, 12 МиБ на разбираемый XML. Для выбора растра – 30 МиБ, до 16 000 пикселей по каждой стороне и 50 млн пикселей.
-
-Импорт HTML с AO3
------------------
-1. На странице произведения в Archive of Our Own выберите Download → HTML. Перетащите скачанный файл в Folio или нажмите «Выбрать файл». Сохраненная из Safari или Chrome страница просмотра и произвольный HTML не подходят. Если есть локальные картинки, их можно указать отдельной папкой.
-2. Проверьте предложенные название и автора. Язык EPUB по умолчанию английский; можно переключить на русский. По желанию выберите или перетащите отдельный JPG/JPEG/PNG/AVIF/GIF/WebP в область «Обложка». «Очистить» рядом с исходным HTML снимает выбор файла и очищает форму. Ручной выбор отображается миниатюрой и имеет приоритет. При сбросе Folio ищет явную обложку HTML. Если ее нет, с версии 1.10 Folio также использует единственную картинку книги перед текстом первой главы, если после обработки это вертикальный JPEG или PNG от 240 × 360 пикселей с высотой до 2,6 ширины. Иллюстрация остается и в тексте. Перед упаковкой Folio проверяет файл и метаданные обложки. То, как читатель покажет такую книгу в библиотеке, решает сам Kindle.
-3. Нажмите «Сохранить EPUB…». После выбора пути вращающийся индикатор и строка состояния показывают текущий шаг; во время сетевой загрузки виден номер иллюстрации. Окно остается отзывчивым, но одновременно можно конвертировать только одну книгу. Источники не меняются. При ошибке исходные файлы и ранее существовавший EPUB не перезаписываются. «В Finder» показывает результат. При пустом поле названия используется заголовок произведения из HTML.
-Выбор обложки из книги
-----------------------
-Если нужен автономный режим, снимите флажок загрузки из интернета до выбора HTML. Folio запрашивает внешние иллюстрации сразу после проверки книги. Пока идет загрузка, можно редактировать сведения о книге или выбрать собственную обложку. «Пропустить» останавливает подготовку галереи. При сохранении Folio снова обработает иллюстрации согласно состоянию флажка.
-
-Если есть подходящие картинки и вы еще не выбрали свою обложку, галерея откроется автоматически. Кнопка «Из книги» открывает ее повторно. Нажмите на миниатюру, затем пробел для быстрого просмотра оригинала. Стрелки переключают изображения. Повторный пробел закрывает просмотр. Нажмите «Сделать обложкой» или «Свой файл…». Закрытие галереи сохраняет прежний выбор. В главном окне также можно перетащить свой JPEG, PNG, AVIF, GIF или WebP.
-
-В разделе «Для обложки» короткая сторона от 240 пикселей, длинная от 360. Ширина не превышает высоту более чем в 1,65 раза, высота не превышает ширину более чем в 2,6 раза. При сортировке крупные вертикальные изображения получают приоритет. Если подходящих картинок нет, откройте «Из книги» вручную. Раздел «Все» показывает и разделители. Фильтр не удаляет картинки из текста.
-
-Галерея собирает уникальные растровые изображения из доступных локальных, встроенных и загруженных файлов. Поддерживаются JPEG, PNG, GIF, WebP и AVIF, если система их декодирует, до 30 МиБ, 50 млн пикселей и 16 000 пикселей по каждой стороне. Для внешних файлов действует более строгий лимит загрузки. Векторные SVG в подборку не входят. Для GIF, WebP и AVIF обложка создается из первого кадра. Миниатюры создаются по мере просмотра. Временные файлы используются повторно при экспорте и удаляются при смене книги, очистке формы или штатном закрытии.
-
-Оформление и навигация
----------------------
-Folio разделяет официальный HTML AO3 на предисловие, отдельные главы и содержательное послесловие. Для одночастной книги не придумывает «Главу 1». Заметки и переходы между частями остаются рядом с оригинальным текстом, а в оглавлении не появляется отдельная запись для каждого примечания. Внешние ссылки остаются ссылками; книгу можно читать без сети.
-
-Folio добавляет скрытый список страниц EPUB 3 (page-list). Нумерация начинается с предисловия. Каждая часть начинается с нового номера, обложка не учитывается. Ориентир – 1850 единиц UTF-16 текста на страницу с поправкой на границы слов и символов. Если раньше накопилось 40 окончаний абзацев или переносов строки (<br>), следующая расчетная страница начинается со следующего текста. Это ограничивает длину страниц в диалогах и стихах. Иллюстрации не увеличивают счетчик. Разметка не вызывает принудительных разрывов. Расчетные страницы могут занимать несколько экранов и не привязаны к печатному изданию.
-
-Базовые стили из Sources/Styles.h задают поля 5 pt и основной текст 1 em с системным serif. Приложение для чтения может менять оформление и расчетные страницы. Проверка на физическом Kindle остается отдельным этапом.
-
-EPUB – не снимок страницы. Личный шрифт, размер, поля, поддерживаемая верстка и цвета зависят от устройства Kindle. Мобильные стили, сложные макеты, браузерный JavaScript, формы, видео и динамический контент не гарантируют исходного вида. Скрипты не исполняются. Folio сообщает об удалении интерактивных элементов. Если книга зависит от сети, сначала сохраните локальные ресурсы. Опция «Загружать внешние изображения из интернета» включена при запуске и сохраняет свое состояние при очистке формы. Можно отключить ее для текущей работы. Если она включена, Folio может получить публичную HTTPS-картинку (исходный HTML на серверы не отправляется), но не отправляет пароли, cookie и не открывает ссылки на частные адреса. Для проверенных публичных ссылок OneDrive используется нативный анонимный загрузчик macOS. Запросы со входом, с закрытыми правами или перенаправлением за пределы проверенных хостов не обслуживаются. Для остальных публичных адресов используется системная библиотека libcurl с повторным использованием соединений. Для скачивания нужен URL картинки (или публичная цепочка переадресации на нее), а не страница просмотра или защищенная ссылка. До сохранения Folio перечисляет недостающие иллюстрации и причины. При временной ошибке возможен один автоматический повтор за проход. Число ручных повторов не ограничено. «Повторить недостающие» запрашивает только оставшиеся картинки той же книги, не теряя уже скачанные и их номера. До сборки EPUB Folio автоматически обрабатывает до пяти групп по 20 адресов с общим бюджетом 120 секунд на проход. Еще не запрошенные иллюстрации показаны отдельно. После ручного повтора остаются все успешные загрузки. Длинный отчет можно прокручивать и копировать. Можно сохранить книгу без недоступных изображений или отменить экспорт. Если в HTML есть описание изображения, оно останется в тексте. Отмена останавливает загрузку и не заменяет существующий EPUB. Для гарантированного результата сохраните реальные картинки рядом с HTML и укажите локальные ссылки. Если сервер вернул HTTP 403 (отказ в доступе), Folio не входит в аккаунт и не обходит ограничения. Чтобы восстановить иллюстрации, получите доступные локальные копии и назовите их 1.jpg, 2.png и т. п. по номерам предупреждений. Затем нажмите «Папка иллюстраций…» и повторите экспорт. Локальная копия имеет приоритет над внешней ссылкой. Внешние стили и шрифты не скачиваются; Folio предупреждает об их пропуске. Сетевой режим ограничивает размеры и время загрузки. SVG с внешними ссылками не поддерживается. Пустые теги изображений пропускаются с предупреждением. Если есть текстовое описание, оно сохраняется. В приложении отсутствующие и поврежденные локальные растровые иллюстрации также можно пропустить. Ссылки вида /users/…, /works/… и /tags/… восстанавливаются по адресу AO3 из книги. Непереносимые ссылки удаляются с сохранением текста. Проверки доступа к файлам вне папки книги остаются в силе.
-
-Распространение
----------------
-Локальные и тестовые сборки подписаны ad hoc и не заверены Apple. Образ с пометкой PRIVATE предназначен только для внутренней проверки. Публичный выпуск пока не разрешен. Для будущей beta выделен адрес paulvino/folio-macos. Сборки beta без Developer ID и нотариализации требуют проверки источника и соблюдения INSTALL.md.
-
-Обновления
-----------
-Для старых сборок до 12 включительно нужен ручной переход. Сохраните результат, закройте Folio и замените приложение из проверенного DMG. Тестовые 13 и 14 предназначены для локальных проверок. В обычном PRIVATE канал Sparkle отключен. Пара beta QA 17 и 18 использует только loopback и не подлежит распространению. При блокировке macOS остановите установку.
-
-Sparkle в будущем подписанном канале проверяет обновления по запросу. Автопроверка и автоматическая загрузка включаются отдельно. Сохраните результат до перезапуска.
-
-Сборка для разработчика
------------------------
-Требуются macOS, Command Line Tools for Xcode, Python 3. Для первой сборки нужен доступ к GitHub для получения Sparkle 2.11.1 или проверенный архив build/sparkle/sdk.tar.xz. Команда bash build.sh local создает dist/Folio.app и dist/Folio.dmg. Для приватной репетиции используйте bash build.sh staging --dry-run. Условия выпуска описаны в Release/README.md. Конвертация в CLI тем же кодом:
-dist/Folio.app/Contents/MacOS/Folio --convert book.html result.epub --title 'Название' --author 'Автор' --language ru --cover cover.jpg
-Параметры --title, --author, --language, --publisher, --description и --cover необязательны. --download-images разрешает получать публичные HTTPS-изображения; --allow-placeholders разрешает экспорт с явными заглушками, если какие-то внешние изображения не удалось упаковать. --local-images folder указывает папку пронумерованных локальных копий. Полная проверка после сборки – bash Tests/run.sh. Для проверки стандарта EPUB укажите путь к epubcheck.jar в EPUBCHECK_JAR и при необходимости путь к Java в JAVA. Для парного сравнения запустите python3 Tests/benchmark.py /путь/к/прежнему/Folio dist/Folio.app/Contents/MacOS/Folio. Для запуска отдельных локальных автотестов: python3 Tests/test_folio.py и python3 Tests/test_raster_detail.py. Tests/test_recovery.py использует отдельный CLI с полностью автономной имитацией сети, не входящей в релиз.
-
-Локальная диагностика
----------------------
-Выберите «Файл» → «Последние операции…» или нажмите «Диагностика…» в сообщении об ошибке. «Следующая» показывает более старую запись. «Скопировать» и «Экспорт…» передают только открытую сводку. «Очистить историю…» удаляет записи всех операций после подтверждения. Ранее сохраненные копии и буфер обмена остаются у вас.
-
-Чтение метаданных, подготовка галереи, выбор обложки и экспорт – отдельные операции. Случайный ID экспорта сохраняется при повторных попытках, просмотре предупреждений и окончательной записи. «Слот» соответствует номеру сетевого ресурса в окне предупреждений. Для пустого изображения без такого номера указана позиция img в документе. Число попыток считается с начала очередной группы загрузок. Время с плюсом отсчитывается от начала операции. «Нет отметки о завершении» возможно во время работы, после прерывания или при недоступности диска. До запуска исполняемого файла записи невозможны.
-
-Журнал хранится в ~/Library/Application Support/app.folio.htmltoepub/Operations. При запуске интерфейса и обращении к журналу удаляются записи старше 7 суток по времени последнего обновления. Хранится до 10 операций размером менее 41 КиБ каждая, в сумме менее 5 МБ. При нехватке места запись может отсутствовать. Сводка одной операции занимает до 32 КиБ в UTF-8. При переполнении пропускаются целые события. Журнал не собирает системные сообщения и не выполняет сетевых запросов. Загрузка внешних иллюстраций регулируется отдельно.
-
-Для командной строки замените Folio на путь к исполняемому файлу внутри приложения. Вторая команда выводит последнюю сводку. Для выбора другой записи укажите ее ID после --diagnostics. Последняя команда сразу удаляет историю.
-
-    Folio --history
-    Folio --diagnostics > Folio.txt
-    Folio --clear-history
-
-Обычные предупреждения и сообщения об ошибках конвертации могут содержать имена файлов и адреса. Для передачи используйте только диагностическую сводку. Проверка обложки подтверждает наличие изображения и разметки OPF перед упаковкой. Отметка о записи появляется после успешного сохранения EPUB. Folio не получает данных об отображении на Kindle.
-
-Обратная связь
-------------------
-В меню «Справка» выберите «Сообщить о проблеме» или «Предложить функцию». Из окна ошибки можно добавить краткую сводку только этой операции. Цифры в сводке обозначают вид операции, результат, последний этап, категорию сбоя и число попыток. Для предложений журнал недоступен. Проверьте текст, уберите личные сведения и названия книг. «Скопировать отчет» и «Сохранить…» работают локально.
-
-В PRIVATE работают локальный предпросмотр, копирование и сохранение. Формы и отправка отключены. Перед передачей сводки проверьте текст.
+Created by **paulvino** · [MIT License](LICENSE) · [Component notices](Resources/Acknowledgments.txt)
