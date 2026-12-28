@@ -1,4 +1,4 @@
-# Folio 1.10.0 (19) – PRIVATE ADHOC
+# Folio 1.10.0 (20) – PRIVATE ADHOC
 
 **English** – Convert AO3 Download → HTML, including unfinished and multi-chapter works, or optimize a local reflowable EPUB 2/3. Choose a cover from disk or the gallery, or remove the EPUB cover designation. Both modes check the final ZIP against 24,000,000 bytes. Export can fail if optimization cannot meet the limit. Estimated page markers are for navigation. Kindle display is unverified.
 
