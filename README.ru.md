@@ -4,7 +4,7 @@
 
 Бесплатное приложение для Mac, которое превращает HTML-текст в книги EPUB и уменьшает размер готовых EPUB-файлов. Создано для чтения на Kindle и других электронных книгах.
 
-**[Скачать Folio Beta (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg)** · [Все версии](https://github.com/paulvino/folio-macos/releases)
+**[Скачать Folio Beta (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-20/Folio-1.10.0-20-universal-BETA-ADHOC-NOT-NOTARIZED.dmg)** · [Все версии](https://github.com/paulvino/folio-macos/releases)
 
 macOS 12 и новее · Apple silicon и Intel.
 
@@ -18,7 +18,7 @@ macOS 12 и новее · Apple silicon и Intel.
 
 ## Установка
 
-1. Скачайте [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg) непосредственно с GitHub через браузер. Не используйте копии, присланные через мессенджеры.
+1. Скачайте [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-20/Folio-1.10.0-20-universal-BETA-ADHOC-NOT-NOTARIZED.dmg) непосредственно с GitHub через браузер. Не используйте копии, присланные через мессенджеры.
 2. Откройте DMG, перетащите **Folio Beta** в «Программы», извлеките образ диска и запустите установленное приложение.
 3. Если macOS предупреждает, что разработчик не проверен, только если вы доверяете источнику и принимаете риск, откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть** для Folio Beta и подтвердите запуск. [Инструкция Apple](https://support.apple.com/ru-ru/102445).
 

@@ -4,7 +4,7 @@
 
 A free Mac app for turning HTML text into EPUB books and making existing EPUB files smaller. Designed for reading on Kindle and other e-readers.
 
-**[Download Folio Beta (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg)** · [All releases](https://github.com/paulvino/folio-macos/releases)
+**[Download Folio Beta (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-20/Folio-1.10.0-20-universal-BETA-ADHOC-NOT-NOTARIZED.dmg)** · [All releases](https://github.com/paulvino/folio-macos/releases)
 
 macOS 12 or later · Apple silicon and Intel.
 
@@ -18,7 +18,7 @@ macOS 12 or later · Apple silicon and Intel.
 
 ## Installation
 
-1. Download the [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-19/Folio-1.10.0-19-universal-BETA-ADHOC-NOT-NOTARIZED.dmg) directly from GitHub using your browser. Avoid copies sent through messaging apps.
+1. Download the [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-20/Folio-1.10.0-20-universal-BETA-ADHOC-NOT-NOTARIZED.dmg) directly from GitHub using your browser. Avoid copies sent through messaging apps.
 2. Open the DMG, drag **Folio Beta** into Applications, eject the disk image, then open the installed app.
 3. If macOS warns that the developer cannot be verified, only if you trust the source and accept the risk, open **System Settings → Privacy & Security → Open Anyway** for Folio Beta, then confirm. See [Apple's instructions](https://support.apple.com/en-us/102445).
 
