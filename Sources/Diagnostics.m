@@ -295,13 +295,12 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
 }
 // Never attach the history export, its UUID, raw errors or book metadata.
 + (NSString *)feedbackSummary:(NSUUID *)identifier {
-    if (!identifier) return nil;
     [self flush];
     __block NSString *summaryText;
     locked(^(NSURL *root, NSArray *files) {
         for (NSURL *url in files) {
             NSUUID *key = [[NSUUID alloc] initWithUUIDString:url.lastPathComponent.stringByDeletingPathExtension];
-            if (![identifier isEqual:key]) continue;
+            if (identifier && ![identifier isEqual:key]) continue;
             NSData *data = [NSData dataWithContentsOfURL:url];
             if (!summary(key, data)) break;
             const Record *r = data.bytes;

@@ -52,7 +52,7 @@ def fixture(version, shared, wrapper=False):
         <navMap><navPoint id="n" playOrder="1"><navLabel><text>Начало</text></navLabel><content src="text/начало.xhtml#h"/></navPoint></navMap>
         <pageList><pageTarget id="pg" type="normal" value="1" playOrder="2"><navLabel><text>1</text></navLabel><content src="text/начало.xhtml#p1"/></pageTarget></pageList></ncx>''',
         art:png(300,480), font:b'opaque font bytes',
-        'Книга/OPS/style.css':'@font-face {font-family:a;src:url(font.otf)}',
+        'Книга/OPS/style.css':'p{margin:2em;text-indent:0} @font-face {font-family:a;src:url(font.otf)}',
         'Книга/OPS/other.bin':b'\x00\x01',
         'META-INF/encryption.xml':'''<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherData><CipherReference URI="Книга/OPS/font.otf"/></CipherData></EncryptedData></encryption>'''
     }

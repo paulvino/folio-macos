@@ -23,6 +23,23 @@ int main(int argc, char **argv) {
         NSUUID *operation = [[NSUUID alloc] initWithUUIDString:@(argv[1])];
         NSString *summary = [FolioLog feedbackSummary:operation];
         assert(summary && ![summary containsString:operation.UUIDString]);
+        assert([[FolioLog feedbackSummary:nil] isEqual:summary]);
+        assert(![[FolioMail alloc] initWithCategory:@"Other" message:@" \t\n " log:nil]);
+        NSURL *home = [NSURL fileURLWithPath:@(getenv("CFFIXED_USER_HOME"))];
+        for (NSString *category in @[@"Bug report", @"Feature request", @"Other"]) {
+            BOOL attach = [category isEqual:@"Bug report"];
+            FolioMail *mail = [[FolioMail alloc] initWithCategory:category message:@"Тест + café\n東京"
+                                                            log:attach ? summary : nil];
+            NSArray *items = [mail itemsInDirectory:home];
+            assert([mail.recipient isEqual:@"paul.vin.95+folio@gmail.com"]);
+            assert(items.count == (attach ? 2 : 1) && [items.firstObject isEqual:mail.body]);
+            if (attach) {
+                assert([[NSString stringWithContentsOfURL:items.lastObject encoding:NSUTF8StringEncoding error:NULL]
+                        isEqual:summary]);
+                assert(![mail itemsInDirectory:items.lastObject]);
+            }
+            assert([mail.eml writeToURL:[home URLByAppendingPathComponent:category] atomically:YES]);
+        }
         issues = [NSMutableDictionary dictionary];
         NSMutableDictionary *config = [@{@"Repository":@"test/folio", @"Enabled":@NO,
             @"BugURL":@"https://github.com/test/folio/issues/new?template=bug.yml",

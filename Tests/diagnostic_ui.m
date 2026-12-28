@@ -5,6 +5,34 @@
 #endif
 #import "MockRelay.h"
 #import "CoverGallery.h"
+@interface TestComposer : NSObject
+@property(copy) NSArray *recipients;
+@property(copy) NSString *subject;
+@property(weak) id delegate;
+@end
+static BOOL available;
+static NSUInteger composed;
+NSSharingService *testComposer(void) {
+    return available ? (id)[TestComposer new] : nil;
+}
+@implementation TestComposer
+- (BOOL)canPerformWithItems:(NSArray *)items { return YES; }
+- (void)performWithItems:(NSArray *)items {
+    assert([self.recipients isEqual:@[@"paul.vin.95+folio@gmail.com"]]);
+    assert([items.firstObject hasPrefix:@"Пример + café\n東京"]);
+    assert([items.firstObject containsString:@"macOS"]);
+    if ([self.subject hasPrefix:@"[Folio] Bug report — "]) {
+        assert(items.count == 2);
+        NSString *log = [NSString stringWithContentsOfURL:items.lastObject encoding:NSUTF8StringEncoding error:NULL];
+        assert([log hasPrefix:@"Operation 1, result 5"]);
+        assert(![log containsString:@"книга"] && ![log containsString:@"private.invalid"]);
+    } else {
+        assert([self.subject hasPrefix:@"[Folio] Feature request — "] && items.count == 1);
+    }
+    composed++;
+    [self.delegate sharingService:(id)self didFailToShareItems:items error:[NSError errorWithDomain:@"test" code:1 userInfo:nil]];
+}
+@end
 @interface Controller (Smoke)
 - (void)load:(NSURL *)url;
 - (BOOL)useCover:(NSURL *)url;
@@ -110,11 +138,14 @@ int main(void) {
             [help performActionForItemAtIndex:[help indexOfItemWithTitle:FolioString(key)]];
             waitFor(win,FolioString(@"feedback.copy"));
             waitFor(win,FolioString(@"feedback.save"));
-            NSString *body = [(NSTextView *)waitFor(win,nil) string];
-            assert([body hasPrefix:[key isEqual:@"feedback.bug"] ? @"Folio " : @"Scenario:"]);
-            assert(!findView(win.attachedSheet.contentView,FolioString(@"feedback.include")));
-            assert(findView(win.attachedSheet.contentView,FolioString(@"feedback.send")).hidden == !ru);
-            assert(findView(win.attachedSheet.contentView,FolioString(@"feedback.form")).hidden == !ru);
+            NSButton *button = (id)waitFor(win,FolioString(@"mail.compose"));
+            NSTextView *input = (id)waitFor(win,nil);
+            assert(!button.enabled && input.editable);
+            [input insertText:@"Пример + café\n東京" replacementRange:NSMakeRange(0,0)];
+            assert(button.enabled);
+            available = [key isEqual:@"feedback.feature"];
+            [button performClick:nil];
+            assert(containsLabel(win.attachedSheet.contentView,FolioString(@"mail.fallback")));
             [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
             settle();
         }
@@ -167,48 +198,27 @@ int main(void) {
         capture(win.attachedSheet.contentView, @"error");
         [(NSButton *)waitFor(win,FolioString(@"feedback.bug")) performClick:nil];
         NSButton *toggle = (NSButton *)waitFor(win,FolioString(@"feedback.include"));
-        NSTextView *preview = (NSTextView *)waitFor(win,nil);
-        assert(![preview.string containsString:@"Operation "]);
+        assert(toggle.state && containsLabel(win.attachedSheet.contentView, @"Operation 1, result 5"));
+        assert(!containsLabel(win.attachedSheet.contentView, @"private.invalid"));
         [toggle performClick:nil];
-        assert([preview.string containsString:@"Operation 1, result 5"]);
-        assert(![preview.string containsString:@"книга X"] && ![preview.string containsString:@"private.invalid"]);
-        assert(requests == 0);
-        if (ru) {
-            NSView *box = toggle.superview;
-            for (NSView *child in box.subviews) {
-                if ([child isKindOfClass:NSTextField.class] && [(NSTextField *)child isEditable]) {
-                    NSTextField *field = (NSTextField *)child;
-                    field.stringValue = @"Пример";
-                    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:field];
-                }
-            }
-            assert([preview.string containsString:@"Пример"]);
-            assert(containsLabel(win.attachedSheet.contentView,@"test/folio"));
-            expectedBody = [preview.string copy];
-            kind = @"bug";
-            issues = [NSMutableDictionary dictionary];
-            statusCode = 503;
-            [(NSButton *)waitFor(win,FolioString(@"feedback.send")) performClick:nil];
-            NSButton *retryButton = (NSButton *)waitFor(win,FolioString(@"feedback.retry"));
-            assert(requests == 1 && issues.count == 0);
-            assert([(NSButton *)waitFor(win,FolioString(@"feedback.form")) isEnabled]);
-            assert([(NSButton *)waitFor(win,FolioString(@"feedback.copy")) isEnabled]);
-            assert([(NSButton *)waitFor(win,FolioString(@"feedback.save")) isEnabled]);
-            capture(win.attachedSheet.contentView, @"feedback");
-            statusCode = 201;
-            [retryButton performClick:nil];
-            waitFor(win,FolioString(@"feedback.open"));
-            assert(containsLabel(win.attachedSheet.contentView,issueLink));
-            assert(requests == 2 && issues.count == 1);
-            closeSheet(win);
-            puts("AppKit mock: consent, private error excluded, preview = sent, 503 fallback, retry #42 OK");
-        } else {
-            capture(win.attachedSheet.contentView, @"feedback");
-            [toggle performClick:nil];
-            assert(![preview.string containsString:@"Operation "]);
-            [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
-            settle();
+        assert(!containsLabel(win.attachedSheet.contentView, @"Operation "));
+        NSPopUpButton *category = nil;
+        for (NSView *child in toggle.superview.subviews)
+            if ([child isKindOfClass:NSPopUpButton.class]) category = (id)child;
+        assert(category.numberOfItems == 3);
+        for (NSNumber *i in @[@2, @1, @0]) {
+            [category selectItemAtIndex:i.integerValue];
+            [category sendAction:category.action to:category.target];
+            assert(!toggle.state);
         }
+        [toggle performClick:nil];
+        NSTextView *input = (id)waitFor(win,nil);
+        [input insertText:@"Пример + café\n東京" replacementRange:NSMakeRange(0,0)];
+        capture(win.attachedSheet.contentView, @"feedback");
+        [(NSButton *)waitFor(win,FolioString(@"mail.compose")) performClick:nil];
+        assert(composed == 2 && requests == 0);
+        [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
+        settle();
         [controller alert:FolioString(@"input.ao3") text:FolioString(@"ao3.instructions") operation:failed.identifier];
         [(NSButton *)waitFor(win, ru ? @"Диагностика…" : @"Diagnostics…") performClick:nil];
         waitFor(win, ru ? @"Экспорт…" : @"Export…");

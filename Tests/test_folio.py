@@ -189,10 +189,40 @@ class Books(unittest.TestCase):
         self.html('<div class="meta group"><h2 class="heading">Первая</h2></div><div class="userstuff"><p align="center">1</p><h3><a rel="author">Переводчик</a></h3></div>',chaptered=True)
         self.runapp();d,op,nav=self.read();self.assertEqual([x.text for x in nav.iter(H+'a')],['Preface','Первая']);self.assertEqual(op.find('.//'+DC+'title').text,'Книга');self.assertEqual(op.find('.//'+DC+'creator').text,'Автор');self.assertEqual(op.find('.//'+DC+'language').text,'en')
         self.assertIn(b'text-align:center;',d['EPUB/chapter-0001.xhtml']);self.assertNotIn(b'align=',d['EPUB/chapter-0001.xhtml'])
+    def test_compact_prose(self):
+        body = """<p align="justify">К полудню туман отступил от берега. На воде показалась первая лодка.</p>
+        <p> </p><p style="margin:1em!important;text-indent:0!important">На корме лежал <em>синий</em> плащ. Рядом с ним стоял плетеный садок.</p>
+        <br><br><p class="p3">Мы вышли на причал и стали ждать. С реки донесся короткий свисток.</p>
+        <p>В маленьком окне зажегся свет. Я открыл <a href="#map">карту</a>.</p>
+        <p align="center">* * *</p><h3 id="map">Северная бухта</h3>
+        <p class="verse">Вечер у воды<br>Тень на камне</p><p>Раз<br>Два</p>
+        <blockquote><p>Цитата</p></blockquote><ol><li><p>Список</p></li></ol>
+        <table><tr><td><p>Таблица</p></td></tr></table>
+        <p><img alt="Схема" src="рисунки/тест%201.png"/></p><p class="caption">Подпись</p>
+        <p class="footnote">Сноска</p><p><code>let x = 1</code></p>
+        <p>Здесь кончается путь.</p><p>&nbsp;</p><p>Наутро мы вернулись.</p>"""
+        self.html(body, '<style>#chapters .userstuff p.p3 {margin:1em;text-indent:0}</style>')
+        self.runapp('--language','ru')
+        d,op,nav=self.read()
+        root=ET.fromstring(d['EPUB/chapter-0001.xhtml'])
+        ps=list(root.iter(H+'p'))
+        self.assertEqual(len(ps),17)
+        self.assertIn('text-indent:1.2em!important;margin:0!important',ps[1].get('style'))
+        self.assertEqual([i for i,p in enumerate(ps) if 'folio-prose' in p.get('class','').split()],[0,1,2,3,14,16])
+        self.assertEqual(len(list(root.iter(H+'br'))),2)
+        self.assertEqual([a.get('href').split('#')[-1] for a in root.iter(H+'a')],['map'])
+        self.assertIn('EPUB/'+next(root.iter(H+'img')).get('src'),d)
+        self.assertEqual(op.find('.//'+DC+'title').text,'Книга')
+        self.assertEqual(op.find('.//'+DC+'creator').text,'Автор')
+        self.assertIn('Книга',[x.text for x in nav.iter(H+'a')])
+        self.assertEqual(''.join(''.join(root.find(H+'body').itertext()).split()),'Книга'+''.join(''.join(ET.fromstring(
+            '<div>'+body.replace('&nbsp;', ' ').replace('<br>','<br/>')+'</div>').itertext()).split()))
+        if os.getenv('FOLIO_SAMPLE'):
+            shutil.copyfile(self.o, os.environ['FOLIO_SAMPLE'])
     def test_reading_typography_has_no_opt_out(self):
         self.html('<p><strong>Текст</strong></p><blockquote class="userstuff">Примечание</blockquote>','<style>#chapters,.userstuff{font-family:"Nimbus Roman No9 L","Times New Roman",serif;padding:1em}</style>')
         self.runapp();d,op,nav=self.read();css=d["EPUB/folio-reading.css"]
-        for rule in (b'margin: 0 5pt', b'font: 1em serif', b'font-family: serif', b'page-break-after: avoid', b'white-space: pre-wrap'):
+        for rule in (b'text-indent: 1.2em', b'margin: 0 !important', b'font-family: inherit', b'page-break-after: avoid', b'white-space: pre-wrap'):
             self.assertIn(rule, css)
         self.assertNotIn(b'url(', css)
         self.assertIn(b'max-width: 100%', d['EPUB/folio-base.css'])

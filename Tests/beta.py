@@ -32,6 +32,11 @@ with tempfile.TemporaryDirectory() as temp:
     for folder in ('Release','Resources'):
         shutil.copytree(root/folder,work/folder)
     shutil.copy(root/'README.md',work)
+    shutil.copy(root/'README.ru.md',work)
+    guide = (app/'Contents/Resources/Руководство.txt').read_text()
+    assert '## Getting started' in guide and '## Как пользоваться' in guide
+    assert '## Feedback' in guide and '## Обратная связь' in guide
+    assert '/releases/download/' not in guide
     script = work/'Release/feed.py'
     sdk = root/'build/sparkle/sdk.tar.xz'
     pin = re.search(r'local pin=([a-f0-9]+)',Path('Release/sparkle.sh').read_text())[1]

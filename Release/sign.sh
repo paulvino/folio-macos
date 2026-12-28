@@ -5,7 +5,7 @@ authorize_release() {
   [[ ${FOLIO_APPROVE_SHA:-} =~ ^[0-9a-f]{40}$ ]] || fail 'Explicit signing and Apple submission approval required'
   local revision changes
   revision=$(git rev-parse HEAD)
-  changes=$(git status --porcelain --untracked-files=all --ignored -- Sources Resources Release Release.plist LICENSE README.md build.sh Tests .github)
+  changes=$(git status --porcelain --untracked-files=all --ignored -- Sources Resources Release Release.plist LICENSE README.md README.ru.md TECHNICAL.md build.sh Tests .github)
   [[ $revision == "$FOLIO_APPROVE_SHA" && -z $changes ]] || fail 'Expected clean approved revision'
   [[ ${FOLIO_TEAM:-} =~ ^[A-Z0-9]{10}$ && ${FOLIO_ID:-} =~ ^[A-F0-9]{40}$ && -n ${FOLIO_PROFILE:-} ]] || fail 'Missing team, identity fingerprint or Keychain profile reference'
   [[ -n $(plutil -extract PublicAuthor raw Release.plist) ]] || fail 'Confirm public credit in Release.plist'
@@ -97,7 +97,7 @@ authorize_beta() {
   [[ ${FOLIO_BETA_APPROVE_SHA:-} =~ ^[0-9a-f]{40}$ ]] || fail 'Explicit beta approval required'
   local revision changes
   revision=$(git rev-parse HEAD)
-  changes=$(git status --porcelain --untracked-files=all --ignored -- Sources Resources Release Release.plist LICENSE README.md build.sh Tests .github)
+  changes=$(git status --porcelain --untracked-files=all --ignored -- Sources Resources Release Release.plist LICENSE README.md README.ru.md TECHNICAL.md build.sh Tests .github)
   [[ $revision == "$FOLIO_BETA_APPROVE_SHA" && -z $changes ]] || fail 'Expected clean approved beta revision'
   [[ -n $(plutil -extract PublicAuthor raw Release.plist) ]] || fail 'Confirm public credit'
 }

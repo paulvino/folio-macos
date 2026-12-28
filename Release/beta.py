@@ -36,8 +36,14 @@ notes = f"""{header}
 AO3 HTML → EPUB 3 · Reflowable EPUB 2/3 · EN/RU
 Universal arm64 / x86_64 · macOS 12.0 deployment target
 
+• Send feedback from your email app with an optional, reviewable diagnostic summary.
+• New HTML exports use first-line indents and compact spacing for ordinary paragraphs. Existing EPUB styles are preserved.
+
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover.
 Physical Intel and macOS 12.0 unverified. Read INSTALL.md before opening the DMG.
+
+• Отзыв можно отправить из почтовой программы. Перед отправкой можно проверить или отключить диагностическую сводку.
+• При экспорте из HTML у обычных абзацев появилась красная строка и уменьшились промежутки. Стили готовых EPUB сохраняются.
 
 Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт.
 Физический Intel и macOS 12.0 не проверены. Перед открытием DMG прочитайте INSTALL.md.
@@ -45,7 +51,11 @@ Apple не проверила разработчика. {ru} Лимит эксп
 (resources/'NOTES.md').write_text(notes)
 credits = resources/'Acknowledgments.txt'
 credits.write_text(header+'\n'+'\n'.join(credits.read_text().splitlines()[1:])+'\n')
-guide = Path('README.md').read_text()
-guide = '## English\n\n'+guide[guide.index('### Create a book'):guide.index('Распространение\n---')]
-guide = guide[:guide.index(' Кандидат ')]+'\n\n'+guide[guide.index('При первом запуске интерфейс'):]
-(resources/'Руководство.txt').write_text(install+'\n'+guide.replace('Folio.app/Contents','Folio Beta.app/Contents'))
+# Include usage and feedback only. The installation links in the public
+# README point to the previous release until the new assets are verified.
+guide = [install]
+for path, heading, credit in [('README.md', '## Getting started', 'Created by **'),
+                              ('README.ru.md', '## Как пользоваться', 'Автор: **')]:
+    text = Path(path).read_text()
+    guide.append(text[text.index(heading):text.rindex(credit)].strip())
+(resources/'Руководство.txt').write_text('\n\n'.join(guide)+'\n')

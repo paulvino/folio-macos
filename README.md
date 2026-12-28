@@ -30,6 +30,6 @@ Send the finished EPUB to your reader using your preferred method, such as Send 
 
 ## Feedback
 
-[Report a bug or suggest a feature](https://github.com/paulvino/folio-macos/issues). If something goes wrong, export a diagnostic summary from Folio and review it for private information before attaching it.
+In Help, choose Report a Problem or Suggest a Feature. Review the optional log and send the draft from your email app. You can also save an .eml or use [GitHub Issues](https://github.com/paulvino/folio-macos/issues).
 
 Created by **paulvino** · [MIT License](LICENSE) · [Component notices](Resources/Acknowledgments.txt)

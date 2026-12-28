@@ -1,5 +1,83 @@
 #import "EnginePrivate.h"
 
+// Only inspect the narrative container of a downloaded chapter. Unknown
+// wrappers, notes and author-defined classes retain their original layout.
+static BOOL proseParagraph(xmlNodePtr p) {
+    if (![tag(p) isEqual:@"p"] || get(p, @"role").length || get(p, @"epub:type").length ||
+        !oneOf(get(p, @"align").lowercaseString, @[@"", @"left", @"justify"]))
+        return NO;
+    NSString *cl = trim(get(p, @"class"));
+    if (cl.length && ![cl isEqual:@"normal"] && ![cl isEqual:@"MsoNormal"] &&
+        !([cl hasPrefix:@"p"] && cl.length > 1 &&
+          [[cl substringFromIndex:1] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound))
+        return NO;
+    NSString *style = get(p, @"style").lowercaseString;
+    for (NSString *property in @[@"center", @"right", @"white-space", @"break-", @"float", @"position"])
+        if ([style containsString:property]) return NO;
+    for (xmlNodePtr c = nextElement(p, p); c; c = nextElement(c, p)) {
+        if (!oneOf(tag(c), @[@"a", @"em", @"strong", @"i", @"b", @"u", @"s", @"span", @"small", @"sub", @"sup", @"q"]))
+            return NO;
+        if (get(c, @"role").length || get(c, @"epub:type").length) return NO;
+    }
+    return [contents(p) rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound;
+}
+
+static BOOL plainSpacer(xmlNodePtr n) {
+    if (n->properties) return NO;
+    if ([tag(n) isEqual:@"br"]) return YES;
+    if (![tag(n) isEqual:@"p"]) return NO;
+    for (xmlNodePtr c = n->children; c; c = c->next) {
+        if (c->type == XML_TEXT_NODE && !trim(S(c->content)).length) continue;
+        if (![tag(c) isEqual:@"br"] || c->properties) return NO;
+    }
+    return YES;
+}
+
+static void compactChapter(xmlNodePtr body) {
+    xmlNodePtr chapters = directTag(body, @"div", nil);
+    if (!chapters || ![get(chapters, @"id") isEqual:@"chapters"]) return;
+    for (xmlNodePtr block = chapters->children; block; block = block->next) {
+        if (![tag(block) isEqual:@"div"] || ![trim(get(block, @"class")) isEqual:@"userstuff"] ||
+            get(block, @"role").length || get(block, @"epub:type").length) continue;
+        // Keep isolated visual pauses. Repeated blank separators in a run
+        // of three or more paragraphs are characteristic of double spacing.
+        xmlNodePtr previous = NULL, gap = NULL;
+        BOOL prose = NO, repeated = NO;
+        for (xmlNodePtr n = block->children; n; n = n->next) {
+            if (n->type == XML_TEXT_NODE && !trim(S(n->content)).length) continue;
+            if (prose && n->type == XML_ELEMENT_NODE && plainSpacer(n)) {
+                if (!gap) gap = n;
+                continue;
+            }
+            BOOL ordinary = proseParagraph(n);
+            if (ordinary) {
+                set(n, @"class", trim([get(n, @"class") stringByAppendingString:@" folio-prose"]));
+                if (gap && (previous || repeated)) {
+                    xmlNodePtr start = previous ?: gap;
+                    for (xmlNodePtr c = start; c && c != n;) {
+                        xmlNodePtr next = c->next;
+                        if (c->type == XML_ELEMENT_NODE && plainSpacer(c)) {
+                            xmlUnlinkNode(c);
+                            xmlFreeNode(c);
+                        }
+                        c = next;
+                    }
+                    previous = NULL;
+                    repeated = YES;
+                } else {
+                    previous = gap;
+                    repeated = NO;
+                }
+            } else {
+                previous = NULL;
+                repeated = NO;
+            }
+            prose = ordinary;
+            gap = NULL;
+        }
+    }
+}
+
 // For srcset-only images prefer the smallest variant at least as wide as the
 // reader target, otherwise the largest available.
 static NSString *readerCandidate(NSString *source, NSString *original) {
@@ -395,6 +473,10 @@ static NSArray *builtTags(void) {
                     [self appendNode:c at:u inlineNS:ns into:nil];
         return;
     }
+    // Inline !important declarations outrank even the chapter selector.
+    if ([t isEqual:@"p"] && hasClass(n, @"folio-prose") && [attrs[@"style"] containsString:@"!"])
+        attrs[@"style"] = [attrs[@"style"] stringByAppendingString:
+            @";text-indent:1.2em!important;margin:0!important;padding-top:0!important;padding-bottom:0!important;"];
     NSString *al = [attrs[@"align"] lowercaseString];
     if (al.length) {
         [attrs removeObjectForKey:@"align"];
@@ -585,6 +667,7 @@ static NSArray *builtTags(void) {
                     [[cl stringByAppendingString:@" folio-reading folio-ao3"]
                         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
             NSMutableString *body = self.dry ? nil : [NSMutableString string];
+            if (!self.dry && [p.file hasPrefix:@"chapter-"]) compactChapter(p.body);
             [self appendNode:p.body at:u inlineNS:nil into:body];
             if (self.dry)
                 continue;

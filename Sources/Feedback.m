@@ -1,3 +1,4 @@
+#import <sys/sysctl.h>
 #import "Feedback.h"
 
 static BOOL matches(id value, NSString *pattern) {
@@ -114,5 +115,52 @@ static BOOL validField(NSString *value) {
         completion(self->_created);
     }] resume];
     [session finishTasksAndInvalidate];
+}
+@end
+
+
+static NSString *encoded(NSString *text, BOOL wrap) {
+    return [[text dataUsingEncoding:NSUTF8StringEncoding]
+        base64EncodedStringWithOptions:wrap ? NSDataBase64Encoding76CharacterLineLength : 0];
+}
+
+@implementation FolioMail
+- (instancetype)initWithCategory:(NSString *)category message:(NSString *)message log:(NSString *)log {
+    if (!(self = [super init])) return nil;
+    if (![message stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
+        return nil;
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *version = [NSString stringWithFormat:@"%@/%@", info[@"CFBundleShortVersionString"] ?: @"?",
+                         info[@"CFBundleVersion"] ?: @"?"];
+    NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+    int arm = 0;
+    size_t size = sizeof(arm);
+    sysctlbyname("hw.optional.arm64", &arm, &size, NULL, 0);
+    _recipient = @"paul.vin.95+folio@gmail.com";
+    _subject = [NSString stringWithFormat:@"[Folio] %@ — %@", category, version];
+    _body = [NSString stringWithFormat:@"%@\n\nFolio %@ · macOS %ld.%ld.%ld · Mac (%@)", message, version,
+             (long)os.majorVersion, (long)os.minorVersion, (long)os.patchVersion, arm ? @"Apple silicon" : @"Intel"];
+    _log = [log copy];
+    return self;
+}
+- (NSArray *)itemsInDirectory:(NSURL *)directory {
+    if (!_log.length) return @[_body];
+    NSURL *file = [directory URLByAppendingPathComponent:@"Folio.txt"];
+    if (![_log writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return nil;
+    return @[_body, file];
+}
+- (NSData *)eml {
+    NSString *boundary = NSUUID.UUID.UUIDString;
+    NSMutableString *mail = [NSMutableString stringWithFormat:
+        @"X-Unsent: 1\r\nTo: %@\r\nSubject: =?UTF-8?B?%@?=\r\nMIME-Version: 1.0\r\n"
+         "Content-Type: multipart/mixed; boundary=\"%@\"\r\n\r\n"
+         "--%@\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n%@\r\n",
+         _recipient, encoded(_subject, NO), boundary, boundary, encoded(_body, YES)];
+    if (_log.length)
+        [mail appendFormat:@"--%@\r\nContent-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Disposition: attachment; filename=\"Folio.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n%@\r\n",
+            boundary, encoded(_log, YES)];
+    [mail appendFormat:@"--%@--\r\n", boundary];
+    return [mail dataUsingEncoding:NSUTF8StringEncoding];
 }
 @end

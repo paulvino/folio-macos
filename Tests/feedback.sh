@@ -32,3 +32,20 @@ try:
 finally:
     b.doCleanups()
 PY
+python3 - <<'PY'
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+import os
+for category in ('Bug report', 'Feature request', 'Other'):
+    msg = BytesParser(policy=policy.default).parsebytes((Path(os.environ['CFFIXED_USER_HOME']) / category).read_bytes())
+    assert not msg.defects and msg['To'] == 'paul.vin.95+folio@gmail.com'
+    assert msg['Subject'].startswith('[Folio] ' + category + ' — ')
+    assert msg.get_body().get_content().startswith('Тест + café\n東京')
+    files = list(msg.iter_attachments())
+    assert len(files) == int(category == 'Bug report')
+    if files:
+        assert files[0].get_filename() == 'Folio.txt'
+        assert files[0].get_content().startswith('Operation ')
+print('MIME drafts, exact recipient, Unicode and consent OK')
+PY

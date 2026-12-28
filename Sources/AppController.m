@@ -133,130 +133,159 @@ static NSScrollView *reportView(NSString *value) {
     [text scrollRangeToVisible:NSMakeRange(0, 0)];
     return scroll;
 }
-@interface FeedbackSheet : NSObject <NSTextFieldDelegate>
+@interface FeedbackSheet : NSObject <NSTextViewDelegate, NSSharingServiceDelegate>
 @end
 @implementation FeedbackSheet {
-    NSDictionary *_config;
-    BOOL _feature;
-    NSString *_summary;
-    NSMutableArray<NSTextField *> *_fields;
-    NSButton *_include, *_send, *_copyButton, *_save, *_manual;
-    NSTextView *_preview;
-    NSTextField *_status;
-    FolioFeedback *_draft;
     NSAlert *_alert;
-    NSURL *_issue;
+    NSPopUpButton *_category;
+    NSTextView *_message;
+    NSButton *_include, *_compose, *_copyButton, *_save, *_file;
+    NSTextField *_status, *_preview;
+    NSString *_summary;
+    BOOL _declined;
+    NSSharingService *_service;
+    NSURL *_directory;
 }
-- (void)controlTextDidChange:(NSNotification *)note { [self update:nil]; }
-- (void)update:(id)sender {
-    NSArray *values = [_fields valueForKey:@"stringValue"];
-    FolioFeedback *draft = [[FolioFeedback alloc] initWithConfig:_config feature:_feature fields:values
-        summary:_include.state == NSControlStateValueOn ? _summary : nil];
-    if (![draft.body isEqual:_draft.body]) _draft = draft;
-    _preview.string = _draft.body ?: FolioString(@"feedback.invalid");
-    _copyButton.enabled = _save.enabled = _draft != nil;
-    _send.enabled = _draft.enabled;
-    for (NSString *value in values)
-        if (![value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
-            _send.enabled = NO;
+- (FolioMail *)draft {
+    return [[FolioMail alloc] initWithCategory:_category.selectedItem.representedObject
+                                      message:_message.string log:_include.state ? _summary : nil];
+}
+- (void)update {
+    BOOL ready = [_message.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length > 0;
+    _compose.enabled = _save.enabled = _copyButton.enabled = ready;
+    _file.enabled = ready && _include.state == NSControlStateValueOn;
+    _preview.stringValue = _include.state ? _summary : FolioString(@"mail.none");
     _status.stringValue = @"";
 }
+- (void)textDidChange:(NSNotification *)note { [self update]; }
+- (void)change:(id)sender {
+    if (sender == _include)
+        _declined = _include.state == NSControlStateValueOff;
+    if (sender == _category)
+        _include.state = !_declined && _category.indexOfSelectedItem == 0 && _summary.length;
+    [self update];
+}
 - (void)copyReport:(id)sender {
-    [NSPasteboard.generalPasteboard clearContents];
-    [NSPasteboard.generalPasteboard setString:_draft.body forType:NSPasteboardTypeString];
+    FolioMail *mail = self.draft;
+    if (!mail) return;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    [board setString:[NSString stringWithFormat:@"%@\n%@\n\n%@", mail.recipient, mail.subject, mail.body]
+             forType:NSPasteboardTypeString];
 }
 - (void)saveReport:(id)sender {
+    BOOL file = sender == _file;
+    NSData *data = file ? [self.draft.log dataUsingEncoding:NSUTF8StringEncoding] : self.draft.eml;
+    if (!data) return;
     NSSavePanel *panel = NSSavePanel.savePanel;
-    panel.nameFieldStringValue = @"Folio.txt";
-    panel.allowedContentTypes = @[UTTypePlainText];
-    NSString *body = _draft.body;
+    panel.nameFieldStringValue = file ? @"Folio.txt" : @"Folio.eml";
     [panel beginSheetModalForWindow:_alert.window completionHandler:^(NSModalResponse result) {
-        if (result == NSModalResponseOK && ![body writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:nil])
-            self->_status.stringValue = FolioString(@"history.saveError");
+        if (result == NSModalResponseOK && ![data writeToURL:panel.URL options:NSDataWritingAtomic error:NULL])
+            self->_status.stringValue = FolioString(@"mail.error");
     }];
 }
-- (void)openForm:(NSButton *)sender {
-    [NSWorkspace.sharedWorkspace openURL:sender.cell.representedObject];
+- (void)clearAttachment {
+    if (_directory) [NSFileManager.defaultManager removeItemAtURL:_directory error:NULL];
+    _directory = nil;
+    _service.delegate = nil;
+    _service = nil;
 }
-- (void)sendReport:(id)sender {
-    if (_issue) {
-        [NSWorkspace.sharedWorkspace openURL:_issue];
+- (void)compose:(id)sender {
+    FolioMail *mail = self.draft;
+    if (!mail) return;
+    [self clearAttachment];
+    if (mail.log.length) {
+        _directory = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        if (![NSFileManager.defaultManager createDirectoryAtURL:_directory withIntermediateDirectories:NO
+                                                    attributes:@{NSFilePosixPermissions:@0700} error:NULL]) {
+            _directory = nil;
+            _status.stringValue = FolioString(@"mail.error");
+            return;
+        }
+    }
+    NSArray *items = [mail itemsInDirectory:_directory];
+    if (!items) {
+        [self clearAttachment];
+        _status.stringValue = FolioString(@"mail.error");
         return;
     }
-    if (!_send.enabled || ![_preview.string isEqual:_draft.body]) return;
-    _send.enabled = _manual.enabled = _include.enabled = NO;
-    for (NSTextField *field in _fields) field.editable = NO;
-    _alert.buttons.firstObject.title = FolioString(@"action.close");
-    _status.stringValue = FolioString(@"feedback.sending");
-    [_draft confirm:YES completion:^(NSURL *issue) {
-        self->_issue = issue;
-        self->_status.stringValue = issue.absoluteString ?: FolioString(@"feedback.failed");
-        self->_send.title = FolioString(issue ? @"feedback.open" : @"feedback.retry");
-        [self->_send sizeToFit];
-        self->_send.enabled = YES;
-        self->_manual.enabled = self->_include.enabled = !issue;
-        for (NSTextField *field in self->_fields) field.editable = !issue;
-    }];
+#ifdef FOLIO_FEEDBACK_TEST
+    extern NSSharingService *testComposer(void);
+    _service = testComposer();
+#else
+    _service = [NSSharingService sharingServiceNamed:NSSharingServiceNameComposeEmail];
+#endif
+    if (![_service canPerformWithItems:items]) {
+        [self clearAttachment];
+        _status.stringValue = FolioString(@"mail.fallback");
+        return;
+    }
+    _service.delegate = self;
+    _service.recipients = @[mail.recipient];
+    _service.subject = mail.subject;
+    _status.stringValue = FolioString(@"mail.check");
+    [_service performWithItems:items];
+}
+- (void)sharingService:(NSSharingService *)service didFailToShareItems:(NSArray *)items error:(NSError *)error {
+    if (_service != service) return;
+    [self clearAttachment];
+    _status.stringValue = FolioString(@"mail.fallback");
+}
+- (void)sharingService:(NSSharingService *)service didShareItems:(NSArray *)items {
+    if (_service == service) [self clearAttachment];
 }
 - (void)present:(NSWindow *)window feature:(BOOL)feature summary:(NSString *)summary {
-    _feature = feature;
     _summary = summary;
-    _config = [NSDictionary dictionaryWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"Feedback" withExtension:@"plist"]];
     _alert = [NSAlert new];
-    _alert.messageText = FolioString(feature ? @"feedback.feature" : @"feedback.bug");
-    [_alert addButtonWithTitle:FolioString(@"action.cancel")];
-    _fields = [NSMutableArray array];
-    NSArray *labels = feature ? @[@"feedback.scenario", @"feedback.effect"] :
-        @[@"feedback.steps", @"feedback.expected", @"feedback.actual"];
-    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0,0,490,300 + 32*labels.count)];
-    CGFloat y = NSHeight(box.bounds);
-    for (NSString *key in labels) {
-        y -= 32;
-        NSTextField *label = [NSTextField labelWithString:FolioString(key)];
-        label.frame = NSMakeRect(0,y+3,145,20);
-        [box addSubview:label];
-        NSTextField *field = [NSTextField textFieldWithString:@""];
-        field.frame = NSMakeRect(148,y,340,26);
-        field.accessibilityLabel = label.stringValue;
-        field.usesSingleLineMode = YES;
-        field.delegate = self;
-        [_fields addObject:field];
-        [box addSubview:field];
-    }
-    if (summary) {
-        _include = [NSButton checkboxWithTitle:FolioString(@"feedback.include") target:self action:@selector(update:)];
-        _include.frame = NSMakeRect(0,269,480,24);
-        [box addSubview:_include];
-    }
+    _alert.messageText = FolioString(@"mail.title");
+    _alert.informativeText = FolioString(@"mail.notice");
+    [_alert addButtonWithTitle:FolioString(@"action.cancel")].keyEquivalent = @"\033";
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 490, 363)];
+    _category = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 332, 490, 28) pullsDown:NO];
+    for (NSString *key in @[@"mail.bug", @"mail.feature", @"mail.other"])
+        [_category addItemWithTitle:FolioString(key)];
+    for (NSUInteger i = 0; i < 3; i++)
+        [_category itemAtIndex:i].representedObject = @[@"Bug report", @"Feature request", @"Other"][i];
+    [_category selectItemAtIndex:feature ? 1 : 0];
+    _category.target = self;
+    _category.action = @selector(change:);
+    [box addSubview:_category];
+    NSTextField *label = [NSTextField labelWithString:FolioString(@"mail.message")];
+    label.frame = NSMakeRect(0, 308, 490, 20);
+    [box addSubview:label];
     NSScrollView *scroll = reportView(@"");
-    scroll.frame = NSMakeRect(0,112,490,summary ? 150 : 177);
-    _preview = scroll.documentView;
+    scroll.frame = NSMakeRect(0, 202, 490, 104);
+    _message = scroll.documentView;
+    _message.editable = YES;
+    _message.delegate = self;
     [box addSubview:scroll];
-    _status = [NSTextField wrappingLabelWithString:@""];
-    _status.selectable = YES;
-    _status.frame = NSMakeRect(0,68,490,40);
-    [box addSubview:_status];
+    _include = [NSButton checkboxWithTitle:FolioString(@"feedback.include") target:self action:@selector(change:)];
+    _include.frame = NSMakeRect(0, 174, 490, 24);
+    _include.enabled = _summary.length > 0;
+    if (!_include.enabled) _include.title = FolioString(@"mail.unavailable");
+    [box addSubview:_include];
+    _preview = [NSTextField wrappingLabelWithString:@""];
+    _preview.frame = NSMakeRect(0, 134, 490, 38);
+    _preview.selectable = YES;
+    [box addSubview:_preview];
+    _compose = [NSButton buttonWithTitle:FolioString(@"mail.compose") target:self action:@selector(compose:)];
     _copyButton = [NSButton buttonWithTitle:FolioString(@"feedback.copy") target:self action:@selector(copyReport:)];
     _save = [NSButton buttonWithTitle:FolioString(@"feedback.save") target:self action:@selector(saveReport:)];
-    _manual = [NSButton buttonWithTitle:FolioString(@"feedback.form") target:self action:@selector(openForm:)];
-    _send = [NSButton buttonWithTitle:FolioString(@"feedback.send") target:self action:@selector(sendReport:)];
-    [self update:nil];
-    _manual.hidden = !_draft.form;
-    _manual.cell.representedObject = _draft.form;
-    _send.hidden = !_draft.enabled;
-    CGFloat x = 0;
-    for (NSButton *button in @[_copyButton, _save, _manual, _send]) {
-        [button sizeToFit];
-        button.frameOrigin = NSMakePoint(button == _send ? 0 : x, button == _send ? 1 : 34);
-        x += NSWidth(button.frame) + 4;
+    _file = [NSButton buttonWithTitle:FolioString(@"mail.file") target:self action:@selector(saveReport:)];
+    NSUInteger i = 0;
+    for (NSButton *button in @[_compose, _copyButton, _save, _file]) {
+        button.frame = NSMakeRect(246 * (i % 2), 99 - 33 * (i / 2), 242, 32);
         [box addSubview:button];
+        i++;
     }
-    NSString *notice = _draft.form ? [NSString stringWithFormat:FolioString(@"feedback.public"), _draft.repository]
-                                  : FolioString(@"feedback.local");
-    _alert.informativeText = [NSString stringWithFormat:@"%@\n%@", FolioString(@"feedback.privacy"), notice];
+    _status = [NSTextField wrappingLabelWithString:@""];
+    _status.frame = NSMakeRect(0, 0, 490, 60);
+    [box addSubview:_status];
+    [self change:_category];
     _alert.accessoryView = box;
-    _alert.window.initialFirstResponder = _fields.firstObject;
+    _alert.window.initialFirstResponder = _message;
     [_alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        [self clearAttachment];
         self->_alert = nil;
     }];
 }
@@ -387,10 +416,10 @@ static NSScrollView *reportView(NSString *value) {
 
 
 - (void)reportProblem:(id)sender {
-    [[FeedbackSheet new] present:self.win feature:NO summary:nil];
+    [[FeedbackSheet new] present:self.win feature:NO summary:[FolioLog feedbackSummary:nil]];
 }
 - (void)suggestFeature:(id)sender {
-    [[FeedbackSheet new] present:self.win feature:YES summary:nil];
+    [[FeedbackSheet new] present:self.win feature:YES summary:[FolioLog feedbackSummary:nil]];
 }
 - (void)about:(id)sender {
     NSBundle *bundle = NSBundle.mainBundle;
@@ -702,7 +731,7 @@ static NSScrollView *reportView(NSString *value) {
     [a addButtonWithTitle:FolioString(@"feedback.bug")];
     [a beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse result) {
         if (result == (identifier ? NSAlertThirdButtonReturn : NSAlertSecondButtonReturn))
-            [[FeedbackSheet new] present:self.win feature:NO summary:[FolioLog feedbackSummary:identifier]];
+            [[FeedbackSheet new] present:self.win feature:NO summary:identifier ? [FolioLog feedbackSummary:identifier] : nil];
         if (identifier && result == NSAlertSecondButtonReturn)
             [self loadReports:identifier clear:NO];
     }];

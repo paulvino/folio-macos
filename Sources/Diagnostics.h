@@ -55,6 +55,7 @@ typedef NS_ENUM(uint32_t, FFailure) {
 - (void)outputBytes:(NSUInteger)bytes;
 - (void)finish:(FResult)result;
 + (NSArray<NSString *> *)reports:(NSUUID *)identifier;
+// nil selects only the most recent operation.
 + (NSString *)feedbackSummary:(NSUUID *)identifier;
 + (BOOL)clear;
 + (void)flush;

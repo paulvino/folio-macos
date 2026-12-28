@@ -9,3 +9,10 @@
                         fields:(NSArray<NSString *> *)fields summary:(NSString *)summary;
 - (void)confirm:(BOOL)confirmed completion:(void (^)(NSURL *issue))completion;
 @end
+
+@interface FolioMail : NSObject
+@property(readonly, copy) NSString *recipient, *subject, *body, *log;
+- (instancetype)initWithCategory:(NSString *)category message:(NSString *)message log:(NSString *)log;
+- (NSData *)eml;
+- (NSArray *)itemsInDirectory:(NSURL *)directory;
+@end

@@ -6,9 +6,10 @@ static NSString *const baseStyle =
     @".folio-unavailable { font-style: italic; }\n";
 
 static NSString *const readingStyle =
-    @"@page { margin: 5pt 0; }\n"
-    @"body.folio-reading { padding: 0; margin: 0 5pt; font: 1em serif; }\n"
-    @".folio-ao3 #chapters, .folio-ao3 .userstuff { padding: 0; font-family: serif; margin: 1em 0; }\n"
+    @"body.folio-reading { padding: 0; margin: 0; }\n"
+    @".folio-ao3 #chapters, .folio-ao3 .userstuff { padding: 0; margin: 1em 0; font-family: inherit; }\n"
+    @".folio-reading #chapters .userstuff p.folio-prose { text-indent: 1.2em !important; "
+    @"margin: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; }\n"
     @".folio-reading img { height: auto; }\n"
     @".folio-ao3 .byline, .folio-ao3 .meta h1 { text-align: center; }\n"
     @".folio-ao3 .heading, .folio-ao3 .toc-heading { text-align: center; font-size: 140%; "
