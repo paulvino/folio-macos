@@ -220,12 +220,43 @@ static BOOL numberedClass(NSString *value, NSString *prefix) {
             rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
 }
 
-static BOOL neutralLayout(xmlNodePtr node) {
-    if (get(node,@"role").length || xmlHasNsProp(node,BAD_CAST "type",BAD_CAST "http://www.idpf.org/2007/ops") ||
-        xmlHasNsProp(node,BAD_CAST "space",XML_XML_NAMESPACE) ||
+// A wrapper's arbitrary class is not a semantic boundary. Protect known
+// non-narrative contexts even when they are nested inside an explicit chapter.
+static BOOL specialContext(xmlNodePtr node) {
+    static NSRegularExpression *special;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        special = [NSRegularExpression regularExpressionWithPattern:
+            @"(?:^|[^a-z])(?:verse|poem|poetry|stanza|lyrics|haiku|linegroup|epigraph|quote|quotation|blockquote|"
+             "caption|figcaption|figure|illustration|image|photo|credit|byline|author|notes?|footnotes?|endnotes?|"
+             "title|subtitle|heading|header|footer|toc|nav|preface|dedication|copyright|colophon|metadata|meta|"
+             "message|letter|address|list|code|pre|scene|separator|divider|ornament|center(?:ed)?|right)(?![a-z])"
+            options:NSRegularExpressionCaseInsensitive error:NULL];
+    });
+    for (NSString *key in @[@"class",@"id"]) {
+        NSString *value = get(node,key);
+        if (value.length && [special firstMatchInString:value options:0 range:NSMakeRange(0,value.length)]) return YES;
+    }
+    return NO;
+}
+
+static BOOL neutralLayout(xmlNodePtr node, BOOL container) {
+    NSString *role = get(node,@"role");
+    if (role.length && !(container && oneOf(role,@[@"doc-chapter",@"main",@"article",@"region",@"group"]))) return NO;
+    xmlChar *semantic = xmlGetNsProp(node,BAD_CAST "type",BAD_CAST "http://www.idpf.org/2007/ops");
+    if (semantic) {
+        NSArray *types = tokens(S(semantic));
+        xmlFree(semantic);
+        for (NSString *type in types)
+            if (!container || !oneOf(type,@[@"bodymatter",@"chapter",@"part",@"division",@"subchapter",@"prologue",@"epilogue"]))
+                return NO;
+    }
+    if (xmlHasNsProp(node,BAD_CAST "space",XML_XML_NAMESPACE) || xmlHasProp(node,BAD_CAST "hidden") ||
         !oneOf(get(node,@"align").lowercaseString,@[@"",@"left",@"justify"])) return NO;
     NSString *style = get(node,@"style").lowercaseString;
-    for (NSString *key in @[@"center",@"right",@"white-space",@"break-",@"float",@"position",@"display",@"border"])
+    if (style.length && [style rangeOfString:@"text-align\\s*:\\s*(right|end)" options:NSRegularExpressionSearch].location != NSNotFound)
+        return NO;
+    for (NSString *key in @[@"center",@"white-space",@"break-",@"float",@"position",@"display",@"border"])
         if ([style containsString:key]) return NO;
     return YES;
 }
@@ -233,17 +264,12 @@ static BOOL neutralLayout(xmlNodePtr node) {
 static BOOL narrativeBlock(xmlNodePtr node, BOOL *ao3) {
     *ao3 = NO;
     for (; node && node->type == XML_ELEMENT_NODE; node=node->parent) {
-        NSString *name = tag(node), *cl = get(node,@"class");
-        if (!oneOf(name,@[@"div",@"section",@"article",@"main",@"body"])) return NO;
-        if ([name isEqual:@"body"]) return *ao3 || (!cl.length && neutralLayout(node));
-        if ([cl isEqual:@"userstuff"] || numberedClass(cl,@"userstuff")) {
-            *ao3 = YES;
-        } else if (cl.length && !numberedClass(cl,@"calibre") &&
-                   !oneOf(cl,@[@"chapter",@"prose",@"bodytext"])) return NO;
-        if (!neutralLayout(node)) {
-            if (![get(node,@"role") isEqual:@"doc-chapter"] &&
-                ![get(node,@"type") isEqual:@"chapter"]) return NO;
-        }
+        NSString *name = tag(node);
+        if (!oneOf(name,@[@"div",@"section",@"article",@"main",@"body"]) ||
+            !neutralLayout(node,YES) || specialContext(node)) return NO;
+        for (NSString *cl in tokens(get(node,@"class")))
+            if ([cl isEqual:@"userstuff"] || numberedClass(cl,@"userstuff")) *ao3 = YES;
+        if ([name isEqual:@"body"]) return YES;
     }
     return NO;
 }
@@ -298,33 +324,56 @@ static BOOL splitPairs(xmlNodePtr p, NSArray<NSValue *> *pairs) {
     return YES;
 }
 
+static BOOL plainBreak(xmlNodePtr br) {
+    if (![tag(br) isEqual:@"br"]) return NO;
+    for (xmlAttrPtr a=br->properties; a; a=a->next)
+        if (a->ns || !xmlStrEqual(a->name,BAD_CAST "class") || !numberedClass(get(br,@"class"),@"calibre")) return NO;
+    return YES;
+}
+
+// A lone leading break sometimes sits inside an otherwise empty emphasis
+// element. Never remove an anchor, a styled break or a break after content.
+static BOOL firstInParagraph(xmlNodePtr br, xmlNodePtr p) {
+    for (xmlNodePtr n=br; n!=p; n=n->parent) {
+        if (n!=br && !oneOf(tag(n),@[@"em",@"strong",@"b",@"i",@"span"])) return NO;
+        for (xmlNodePtr prev=n->prev; prev; prev=prev->prev)
+            if (prev->type!=XML_TEXT_NODE || trim(S(prev->content)).length) return NO;
+    }
+    return YES;
+}
+
 static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant) {
     NSString *cl = get(p,@"class"), *style = get(p,@"style");
-    if ([style hasSuffix:geometry] || !neutralLayout(p) ||
+    if ([style hasSuffix:geometry] || !neutralLayout(p,NO) || specialContext(p) ||
         (cl.length && ![cl isEqual:dominant] && !oneOf(cl,@[@"normal",@"MsoNormal",@"prose",@"bodytext",@"text"])))
         return NO;
     NSMutableArray *pairs = [NSMutableArray array];
+    xmlNodePtr leading = NULL;
     for (xmlNodePtr n=nextElement(p,p); n; n=nextElement(n,p)) {
         if ([tag(n) isEqual:@"br"]) {
-            if (!ao3 || n->parent != p || ![tag(n->next) isEqual:@"br"]) return NO;
-            for (xmlNodePtr br=n; ; br=br->next) {
-                for (xmlAttrPtr a=br->properties; a; a=a->next)
-                    if (!xmlStrEqual(a->name,BAD_CAST "class") || !numberedClass(get(br,@"class"),@"calibre")) return NO;
-                if (br != n) break;
+            if (!ao3 || leading || !plainBreak(n)) return NO;
+            if (firstInParagraph(n,p)) {
+                leading = n;
+                continue;
             }
+            if (n->parent != p || !plainBreak(n->next)) return NO;
             [pairs addObject:[NSValue valueWithPointer:n]];
             n=n->next;
         } else if (!oneOf(tag(n),@[@"a",@"em",@"strong",@"i",@"b",@"u",@"s",@"strike",@"span",@"small",@"sub",@"sup",@"q"]) ||
-                   !neutralLayout(n)) return NO;
+                   !neutralLayout(n,NO)) return NO;
     }
     if ([contents(p) rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) return NO;
     if (pairs.count && !splitPairs(p,pairs)) return NO;
+    if (leading) {
+        xmlUnlinkNode(leading);
+        xmlFreeNode(leading);
+    }
     set(p,@"style",[(style.length ? [style stringByAppendingString:@";"] : @"") stringByAppendingString:geometry]);
     return YES;
 }
 
 static BOOL plainPublicationGap(xmlNodePtr n, NSString *dominant) {
-    if (![tag(n) isEqual:@"p"]) return NO;
+    if (![tag(n) isEqual:@"p"] || specialContext(n)) return NO;
     for (xmlAttrPtr a=n->properties; a; a=a->next)
         if (!xmlStrEqual(a->name,BAD_CAST "class") || ![get(n,@"class") isEqual:dominant]) return NO;
     for (xmlNodePtr c=n->children; c; c=c->next) {
@@ -349,8 +398,9 @@ static BOOL reflowChapter(xmlNodePtr root) {
         }
         if (count < 2 || (count * 2 <= xmlChildElementCount(block) && ao3)) continue;
         NSString *dominant = nil;
-        if (ao3) for (NSString *cl in classes)
-            if (numberedClass(cl,@"calibre") && [classes countForObject:cl] > count/2) dominant = cl;
+        for (NSString *cl in classes)
+            if (cl.length && [classes countForObject:cl] > count/2 &&
+                (!ao3 || numberedClass(cl,@"calibre"))) dominant = cl;
         NSMutableArray *gaps = [NSMutableArray array], *gap = nil;
         BOOL prose = NO;
         for (xmlNodePtr n=block->children; n; n=n->next) @autoreleasepool {

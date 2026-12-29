@@ -343,3 +343,50 @@ with tempfile.TemporaryDirectory() as folder:
         out.unlink()
         again.unlink()
 print('EPUB prose, structural exceptions, paired breaks, same-file protection and repeat OK')
+
+# Wrappers may carry arbitrary publisher classes. Structural exceptions retain
+# their styles even when all other paragraphs share the same competing CSS.
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    src = root/'Тетрадь.四.epub'
+    out = root/'reflow.epub'
+    repeat = root/'repeat.epub'
+    for chapter_type in (' epub:type="chapter"', '', ' role="doc-chapter"'):
+        files = fixture(3, True)
+        head = html.replace('<body>', '''<style>.outer #h ~ article p {margin:2em!important;text-indent:0!important}</style>
+            <body class="outer paper">''')
+        story = f'''<section{chapter_type}><h2 id="h">Маяк</h2><article class="sheet-9">
+            <div class="column-flow"><p id="back">Высоко над морем горел <em>фонарь</em>.</p>
+            <p>&#160;</p><p style="margin:3em!important;text-indent:0!important">Шел снег.</p>
+            <p><br/></p><p>Залив затих.</p><hr id="pause"/><p id="p1">Затем рассвело.</p></div>
+            <div class="verse-2"><p>Строка</p><p>Другая строка</p></div>
+            <div class="ornament"><p>Знак</p><p>Еще один</p></div>
+            <div epub:type="footnote"><p>Сноска</p><p>Сноска</p></div>
+            <blockquote><p>Речь</p><p>Ответ</p></blockquote>
+            <div style="text-align:  right"><p>Дата</p><p>Подпись</p></div>
+            <div class="userstuff8"><p class="calibre42"><br/>Берег.</p>
+            <p class="calibre42"><em><br class="calibre6"/>След.</em></p>
+            <p class="calibre42"><b><br/></b>Туман.</p>
+            <p class="calibre42"><br id="anchor"/>Якорь.</p>
+            <p class="calibre42"><br/>Ветер<br/>и вода.</p>
+            <p class="calibre42">Лед.<br/>Соль.</p></div>
+            </article></section>'''
+        files[chapter] = (head+story+'</body></html>').encode()
+        write(files)
+        subprocess.run([binary,'--epub',src,out],check=True)
+        with zipfile.ZipFile(out) as z:
+            assert all(z.read(k)==v for k,v in files.items() if k!=chapter)
+            doc=ET.fromstring(z.read(chapter))
+        paragraphs=doc.findall('.//{*}p')
+        assert len(paragraphs)==20
+        assert [i for i,n in enumerate(paragraphs) if 'text-indent:1em!important' in n.get('style','')]==[0,1,2,3,14,15,16]
+        assert paragraphs[1].get('style').startswith('margin:3em!important;text-indent:0!important;')
+        assert doc.find('.//*[@id="pause"]') is not None
+        assert doc.find('.//*[@id="anchor"]') is not None
+        assert paragraphs[15].find('{*}em').text=='След.'
+        assert len(doc.findall('.//{*}br'))==4
+        subprocess.run([binary,'--epub',out,repeat],check=True)
+        assert out.read_bytes()==repeat.read_bytes()
+        out.unlink()
+        repeat.unlink()
+print('Chapter semantics, arbitrary wrappers, protected blocks and isolated leading breaks OK')
