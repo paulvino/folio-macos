@@ -23,9 +23,12 @@ static BOOL proseParagraph(xmlNodePtr p) {
 }
 
 static BOOL plainSpacer(xmlNodePtr n) {
-    if (n->properties) return NO;
-    if ([tag(n) isEqual:@"br"]) return YES;
+    if ([tag(n) isEqual:@"br"]) return !n->properties;
     if (![tag(n) isEqual:@"p"]) return NO;
+    // AO3 exports also repeat align="justify" on otherwise blank paragraphs.
+    for (xmlAttrPtr a = n->properties; a; a = a->next)
+        if (!xmlStrEqual(a->name, BAD_CAST "align") ||
+            !oneOf(get(n, @"align").lowercaseString, @[@"left", @"justify"])) return NO;
     for (xmlNodePtr c = n->children; c; c = c->next) {
         if (c->type == XML_TEXT_NODE && !trim(S(c->content)).length) continue;
         if (![tag(c) isEqual:@"br"] || c->properties) return NO;
@@ -33,48 +36,76 @@ static BOOL plainSpacer(xmlNodePtr n) {
     return YES;
 }
 
+// Compare separators only within an uninterrupted run of spaced prose.
+static NSUInteger gapSize(NSArray<NSValue *> *gap) {
+    NSUInteger breaks = 0;
+    for (NSValue *node in gap)
+        if ([tag(node.pointerValue) isEqual:@"br"]) ++breaks;
+    // Two standalone line breaks conventionally stand for a blank paragraph.
+    return gap.count - breaks + (breaks + 1) / 2;
+}
+
+static void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
+    if (gaps.count >= 2) {
+        NSUInteger smallest = NSUIntegerMax;
+        for (NSArray *gap in gaps) smallest = MIN(smallest, gapSize(gap));
+        for (NSArray *gap in gaps) {
+            // Keep one visible pause where the source widens its usual gap.
+            NSUInteger keep = gapSize(gap) > smallest ? 1 : 0;
+            for (NSUInteger i = keep; i < gap.count; ++i) {
+                xmlNodePtr node = [gap[i] pointerValue];
+                xmlUnlinkNode(node);
+                xmlFreeNode(node);
+            }
+        }
+    }
+    [gaps removeAllObjects];
+}
+
+static void compactProseBlock(xmlNodePtr block) {
+    NSMutableArray *gaps = [NSMutableArray array], *gap = nil;
+    BOOL prose = NO;
+    for (xmlNodePtr n = block->children; n; n = n->next) {
+        if (n->type == XML_TEXT_NODE && !trim(S(n->content)).length) continue;
+        if (prose && plainSpacer(n)) {
+            if (!gap) gap = [NSMutableArray array];
+            [gap addObject:[NSValue valueWithPointer:n]];
+            continue;
+        }
+        // An unadorned grouping div can contain another run. Keep runs on
+        // either side independent and leave styled or semantic subtrees alone.
+        if ([tag(n) isEqual:@"div"] && !n->properties)
+            compactProseBlock(n);
+        prose = proseParagraph(n);
+        if (prose && gap)
+            [gaps addObject:gap];
+        else
+            compactGaps(gaps);
+        gap = nil;
+        if (prose) {
+            set(n, @"class", trim([get(n, @"class") stringByAppendingString:@" folio-prose"]));
+            // Keep geometry on the paragraph if a reader rewrites ancestor IDs.
+            set(n, @"style", [get(n, @"style") stringByAppendingString:
+                @";text-indent:1em!important;margin:0!important;padding-top:0!important;padding-bottom:0!important;"]);
+        }
+    }
+    compactGaps(gaps);
+}
+
 static void compactChapter(xmlNodePtr body) {
     xmlNodePtr chapters = directTag(body, @"div", nil);
     if (!chapters || ![get(chapters, @"id") isEqual:@"chapters"]) return;
-    for (xmlNodePtr block = chapters->children; block; block = block->next) {
-        if (![tag(block) isEqual:@"div"] || ![trim(get(block, @"class")) isEqual:@"userstuff"] ||
-            get(block, @"role").length || get(block, @"epub:type").length) continue;
-        // Keep isolated visual pauses. Repeated blank separators in a run
-        // of three or more paragraphs are characteristic of double spacing.
-        xmlNodePtr previous = NULL, gap = NULL;
-        BOOL prose = NO, repeated = NO;
-        for (xmlNodePtr n = block->children; n; n = n->next) {
-            if (n->type == XML_TEXT_NODE && !trim(S(n->content)).length) continue;
-            if (prose && n->type == XML_ELEMENT_NODE && plainSpacer(n)) {
-                if (!gap) gap = n;
-                continue;
-            }
-            BOOL ordinary = proseParagraph(n);
-            if (ordinary) {
-                set(n, @"class", trim([get(n, @"class") stringByAppendingString:@" folio-prose"]));
-                if (gap && (previous || repeated)) {
-                    xmlNodePtr start = previous ?: gap;
-                    for (xmlNodePtr c = start; c && c != n;) {
-                        xmlNodePtr next = c->next;
-                        if (c->type == XML_ELEMENT_NODE && plainSpacer(c)) {
-                            xmlUnlinkNode(c);
-                            xmlFreeNode(c);
-                        }
-                        c = next;
-                    }
-                    previous = NULL;
-                    repeated = YES;
-                } else {
-                    previous = gap;
-                    repeated = NO;
-                }
-            } else {
-                previous = NULL;
-                repeated = NO;
-            }
-            prose = ordinary;
-            gap = NULL;
-        }
+    for (xmlNodePtr n = chapters->children; n; n = n->next) {
+        xmlNodePtr block = n;
+        // planAO3 also accepts legacy chapter-N / chapter_N sections.
+        if (oneOf(tag(n), @[@"div", @"section", @"article"]) &&
+            [get(n, @"id") rangeOfString:@"^chapter[-_][0-9]+$"
+                                 options:NSRegularExpressionSearch].location != NSNotFound)
+            block = directTag(n, @"div", @"userstuff");
+        if ([tag(block) isEqual:@"div"] &&
+            oneOf(trim(get(block, @"class")), @[@"userstuff", @"userstuff module", @"module userstuff"]) &&
+            !get(block, @"role").length && !get(block, @"epub:type").length)
+            compactProseBlock(block);
     }
 }
 
@@ -473,10 +504,6 @@ static NSArray *builtTags(void) {
                     [self appendNode:c at:u inlineNS:ns into:nil];
         return;
     }
-    // Inline !important declarations outrank even the chapter selector.
-    if ([t isEqual:@"p"] && hasClass(n, @"folio-prose") && [attrs[@"style"] containsString:@"!"])
-        attrs[@"style"] = [attrs[@"style"] stringByAppendingString:
-            @";text-indent:1.2em!important;margin:0!important;padding-top:0!important;padding-bottom:0!important;"];
     NSString *al = [attrs[@"align"] lowercaseString];
     if (al.length) {
         [attrs removeObjectForKey:@"align"];

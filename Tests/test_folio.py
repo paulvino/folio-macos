@@ -207,7 +207,7 @@ class Books(unittest.TestCase):
         root=ET.fromstring(d['EPUB/chapter-0001.xhtml'])
         ps=list(root.iter(H+'p'))
         self.assertEqual(len(ps),17)
-        self.assertIn('text-indent:1.2em!important;margin:0!important',ps[1].get('style'))
+        self.assertIn('text-indent:1em!important;margin:0!important',ps[1].get('style'))
         self.assertEqual([i for i,p in enumerate(ps) if 'folio-prose' in p.get('class','').split()],[0,1,2,3,14,16])
         self.assertEqual(len(list(root.iter(H+'br'))),2)
         self.assertEqual([a.get('href').split('#')[-1] for a in root.iter(H+'a')],['map'])
@@ -219,10 +219,58 @@ class Books(unittest.TestCase):
             '<div>'+body.replace('&nbsp;', ' ').replace('<br>','<br/>')+'</div>').itertext()).split()))
         if os.getenv('FOLIO_SAMPLE'):
             shutil.copyfile(self.o, os.environ['FOLIO_SAMPLE'])
+    def test_nested_chapter_reflow(self):
+        shutil.copyfile(ROOT / "Tests/paragraph-reflow.html", self.i)
+        self.runapp()
+        files, _, _ = self.read()
+        root = ET.fromstring(files['EPUB/chapter-0001.xhtml'])
+        block = root.find(".//*[@id='pier']/..")
+        paragraphs = block.findall(H + 'p')
+        self.assertEqual(len(paragraphs), 7)  # five prose, one pause, one verse
+        for index in (0, 1, 2, 3, 5):
+            self.assertIn('text-indent:1em!important;margin:0!important', paragraphs[index].get('style', ''))
+        self.assertFalse(''.join(paragraphs[4].itertext()).strip())
+        self.assertEqual(paragraphs[6].get('class'), 'verse')
+        self.assertIsNotNone(paragraphs[6].find(H + 'br'))
+        self.assertIsNone(block.find(H + 'blockquote/' + H + 'p').get('style'))
+        for tag in ('em', 'a', 'hr', 'ul', 'img', 'figcaption'):
+            self.assertIsNotNone(block.find('.//' + H + tag))
+        self.assertTrue(block.find('.//' + H + 'a').get('href').endswith('#pier'))
+
+    def test_aligned_spacers_in_modern_chapter(self):
+        gap = '<p align="justify">&nbsp;</p>'
+        self.html(gap.join(('<p>North quay.</p>', '<p>East pier.</p>', '<p>West bank.</p>'))
+                  + '<hr><p>High water.</p>' + gap + '<p>Low water.</p>')
+        self.runapp()
+        files, _, _ = self.read()
+        root = ET.fromstring(files['EPUB/chapter-0001.xhtml'])
+        paragraphs = list(root.iter(H + 'p'))
+        self.assertEqual([''.join(p.itertext()).strip() for p in paragraphs],
+                         ['North quay.', 'East pier.', 'West bank.', 'High water.', '', 'Low water.'])
+
+    def test_wider_scene_pause(self):
+        spacer = '<p align="justify">&nbsp;</p>'
+        for counts, expected in [([1, 1, 3, 1, 1], [0, 0, 1, 0, 0]),
+                                 ([2, 2, 2, 2, 2], [0, 0, 0, 0, 0])]:
+            with self.subTest(counts=counts):
+                self.html('<p>Start.</p>' + ''.join(spacer * n + '<p>Next.</p>' for n in counts))
+                self.runapp()
+                files, _, _ = self.read()
+                root = ET.fromstring(files['EPUB/chapter-0001.xhtml'])
+                found = []
+                count = 0
+                for p in root.iter(H + 'p'):
+                    if ''.join(p.itertext()).strip():
+                        found.append(count)
+                        count = 0
+                    else:
+                        count += 1
+                self.assertEqual(found, [0] + expected)
+
     def test_reading_typography_has_no_opt_out(self):
         self.html('<p><strong>Текст</strong></p><blockquote class="userstuff">Примечание</blockquote>','<style>#chapters,.userstuff{font-family:"Nimbus Roman No9 L","Times New Roman",serif;padding:1em}</style>')
         self.runapp();d,op,nav=self.read();css=d["EPUB/folio-reading.css"]
-        for rule in (b'text-indent: 1.2em', b'margin: 0 !important', b'font-family: inherit', b'page-break-after: avoid', b'white-space: pre-wrap'):
+        for rule in (b'text-indent: 1em', b'margin: 0 !important', b'font-family: inherit', b'page-break-after: avoid', b'white-space: pre-wrap'):
             self.assertIn(rule, css)
         self.assertNotIn(b'url(', css)
         self.assertIn(b'max-width: 100%', d['EPUB/folio-base.css'])
