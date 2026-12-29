@@ -36,16 +36,16 @@ notes = f"""{header}
 AO3 HTML → EPUB 3 · Reflowable EPUB 2/3 · EN/RU
 Universal arm64 / x86_64 · macOS 12.0 deployment target
 
-• The app is now called Folio. The beta update channel is unchanged.
-• Send feedback from your email app with an optional, reviewable diagnostic summary.
-• New HTML exports use first-line indents and compact spacing for ordinary paragraphs. Existing EPUB styles are preserved.
+HTML exports now indent the first line of ordinary paragraphs by 1 em. Wrapped lines return to the margin, and adjacent paragraphs have no added spacing. A wider gap in a sequence of regular gaps retains a scene pause.
+
+The B23 test book was checked on a physical Kindle: it showed first-line indents and compact ordinary paragraphs.
 
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover.
 Physical Intel and macOS 12.0 unverified. Read INSTALL.md before opening the DMG.
 
-• Приложение теперь называется Folio. Канал бета-обновлений сохранен.
-• Отзыв можно отправить из почтовой программы. Перед отправкой можно проверить или отключить диагностическую сводку.
-• При экспорте из HTML у обычных абзацев появилась красная строка и уменьшились промежутки. Стили готовых EPUB сохраняются.
+При экспорте из HTML первая строка обычного абзаца получает отступ 1 em. Строки после переноса начинаются от поля, дополнительного интервала между соседними абзацами нет. Увеличенный промежуток среди одинаковых интервалов сохраняет паузу между сценами.
+
+На физическом Kindle в тестовой книге B23 подтверждены красная строка и плотный набор обычных абзацев.
 
 Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт.
 Физический Intel и macOS 12.0 не проверены. Перед открытием DMG прочитайте INSTALL.md.
