@@ -89,7 +89,7 @@ static void paint(NSView *v, NSColor *c, CGFloat radius) {
 #import <Sparkle/Sparkle.h>
 #import "UpdateBuild.h"
 #import <Security/Security.h>
-@interface Controller () <SPUUpdaterDelegate>
+@interface Controller () <SPUUpdaterDelegate, NSOpenSavePanelDelegate>
 #ifdef FOLIO_UPDATE_TEST
 @property(strong) SPUUpdater *testUpdater;
 #endif
@@ -1388,18 +1388,30 @@ static NSScrollView *reportView(NSString *value) {
     options.metadata = m;
     return options;
 }
+- (BOOL)panel:(id)sender validateURL:(NSURL *)url error:(NSError **)error {
+    if (!FolioSameFile(self.input, url) &&
+        !(self.epubInput && [NSFileManager.defaultManager fileExistsAtPath:url.path])) return YES;
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EEXIST
+        userInfo:@{NSLocalizedDescriptionKey:FolioString(@"epub.new")}];
+    return NO;
+}
 - (void)save:(id)sender {
     if (self.busy || !self.input || !self.convert.enabled)
         return;
     NSSavePanel *p = NSSavePanel.savePanel;
     p.allowedContentTypes = @[ [UTType typeWithFilenameExtension:@"epub"] ];
     p.canCreateDirectories = YES;
-    NSString *name = [self.fields[@"title"].stringValue stringByReplacingOccurrencesOfString:@"/"
-                                                                                  withString:@"-"];
-    p.nameFieldStringValue = [(name.length ? name : FolioString(@"save.defaultName")) stringByAppendingPathExtension:@"epub"];
+    p.nameFieldStringValue = FolioOutputName(self.input, self.epubInput);
+    p.delegate = self;
     if (self.epubInput) {
-        p.nameFieldStringValue = [self.input.lastPathComponent.stringByDeletingPathExtension
-                                  stringByAppendingString:@" - Folio.epub"];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *downloads = [fm URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+        for (NSURL *folder in @[downloads ?: fm.homeDirectoryForCurrentUser, fm.homeDirectoryForCurrentUser]) {
+            if (![fm fileExistsAtPath:[folder URLByAppendingPathComponent:p.nameFieldStringValue].path]) {
+                p.directoryURL = folder;
+                break;
+            }
+        }
         p.message = FolioString(@"epub.new");
     }
     [self setWorking:YES];

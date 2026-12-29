@@ -115,6 +115,13 @@ int main(void) {
         Controller *controller = [Controller new];
         [controller applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
         NSWindow *win = [controller valueForKey:@"win"];
+        for (NSString *stem in @[@"Книга.東京.2", @"А - Folio", @"Б – Folio", @"В — Folio"]) {
+            NSString *expected = [stem stringByAppendingString:@".epub"];
+            NSURL *html = [NSURL fileURLWithPath:[stem stringByAppendingString:@".xhtml"]];
+            assert([FolioOutputName(html, NO) isEqual:expected]);
+            assert([FolioOutputName([NSURL fileURLWithPath:expected], YES) isEqual:expected]);
+        }
+        assert([FolioOutputName(nil, NO) isEqual:[FolioString(@"save.defaultName") stringByAppendingString:@".epub"]]);
         assert([FolioLanguage() isEqual:ru ? @"ru" : @"en"]);
         assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
         assert(findView(win.contentView, ru ? @"Сохранить EPUB…" : @"Save EPUB…"));

@@ -298,3 +298,48 @@ with tempfile.TemporaryDirectory() as work:
     src.write_bytes(b'not a zip')
     run(ok=False)
 print('EPUB 2/3: byte preservation, spine, anchors, NCX, page lists, covers, font obfuscation and rejection cases OK')
+
+# Generated style names are local to a book. Quotes and notes deliberately
+# share the same style as the chapter text.
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    src = root/'石.версия.2 – Folio.EPUB'
+    out = root/'copy.epub'
+    passage = 'В полдень у маленькой пристани остановился первый за всю неделю пассажирский теплоход.'
+    body = f'''<h1 id="h">Начало</h1><span id="p1"/><span id="back"/>
+    <div class="userstuff4"><p class="calibre55" id="a" style="color:navy;text-indent:0!important;margin:2em!important">Раз <em xml:lang="fr">deux</em></p>
+    <p class="calibre55">&#160;</p><p class="calibre55"><a href="#a">Три</a></p>
+    <p class="calibre55"/><p class="calibre55"/><p class="calibre55">Четыре</p>
+    <p class="calibre55" dir="ltr" xml:lang="ru">{passage}<br/><br/><b>Потом</b> он отчалил.</p>
+    <hr/><p class="calibre55">Строка<br/>Строка</p>
+    <p class="calibre55" style="text-align:center">Пауза</p>
+    <p class="calibre55" epub:type="subtitle">Подзаголовок</p>
+    <blockquote><p class="calibre55">Цитата</p></blockquote>
+    <figure><img src="../../images/рис%201.png" alt="Река"/><figcaption>Подпись</figcaption></figure>
+    <ul><li><p>Список</p></li></ul><p class="message">Конец</p></div>'''
+    for version in (2,3):
+        files=fixture(version,True)
+        files[chapter]=(html+body+'</body></html>').encode()
+        write(files)
+        for target in (src,root/'link.epub'):
+            if target!=src: os.link(src,target)
+            run(ok=False,dest=target)
+            if target!=src: target.unlink()
+        subprocess.run([binary,'--epub',src,out],check=True)
+        with zipfile.ZipFile(out) as z:
+            result={k:z.read(k) for k in z.namelist()}
+        assert {k for k in files if files[k]!=result[k]}=={chapter}
+        assert links(files)==links(result)
+        doc=ET.fromstring(result[chapter])
+        assert ''.join(doc.itertext()).replace('\xa0','')==''.join(ET.fromstring(files[chapter]).itertext()).replace('\xa0','')
+        ps=doc.findall('.//{*}p')
+        assert [i for i,n in enumerate(ps) if 'text-indent:1em!important' in n.get('style','')]==[0,1,3,4,5]
+        assert ps[0].get('style').startswith('color:navy;') and ps[2].text is None
+        assert ps[4].attrib==ps[5].attrib and ps[5].get('dir')=='ltr'
+        assert len(doc.findall('.//{*}br'))==len(doc.findall('.//{*}hr'))==1
+        again=root/'again.epub'
+        subprocess.run([binary,'--epub',out,again],check=True)
+        assert out.read_bytes()==again.read_bytes()
+        out.unlink()
+        again.unlink()
+print('EPUB prose, structural exceptions, paired breaks, same-file protection and repeat OK')

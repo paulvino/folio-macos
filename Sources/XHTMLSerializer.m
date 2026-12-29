@@ -45,7 +45,7 @@ static NSUInteger gapSize(NSArray<NSValue *> *gap) {
     return gap.count - breaks + (breaks + 1) / 2;
 }
 
-static void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
+void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
     if (gaps.count >= 2) {
         NSUInteger smallest = NSUIntegerMax;
         for (NSArray *gap in gaps) smallest = MIN(smallest, gapSize(gap));

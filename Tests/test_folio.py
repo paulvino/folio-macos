@@ -20,6 +20,24 @@ class Books(unittest.TestCase):
     def runapp(self,*extra,ok=True):
         r=subprocess.run([APP,'--convert',self.i,self.o,*extra],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         self.assertEqual(r.returncode==0,ok,r.stderr);return r
+    def test_output_path_and_aliases(self):
+        self.html('<p>Первый.</p><p>Второй.</p>')
+        self.i=self.i.rename(self.p/'Том.二 – Folio.html')
+        original=self.i.read_bytes()
+        self.o=self.i
+        self.runapp(ok=False)
+        self.o=self.i.with_suffix('.epub')
+        os.link(self.i,self.o)
+        self.runapp(ok=False)
+        self.assertEqual(self.o.read_bytes(),original)
+        self.o.unlink()
+        self.o.symlink_to(self.i)
+        self.runapp(ok=False)
+        self.assertTrue(self.o.is_symlink())
+        self.o.unlink()
+        self.runapp('--title','Different')
+        self.assertTrue(zipfile.is_zipfile(self.o))
+        self.assertEqual(self.i.read_bytes(),original)
     def read(self):
         with zipfile.ZipFile(self.o) as z:
             self.assertIsNone(z.testzip());self.assertEqual(z.infolist()[0].filename,'mimetype');self.assertEqual(z.infolist()[0].compress_type,0);self.assertEqual(z.read('mimetype'),b'application/epub+zip')

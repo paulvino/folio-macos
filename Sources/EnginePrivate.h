@@ -21,6 +21,7 @@ static inline NSString *skippedImageReport(NSUInteger count) {
     return [NSString stringWithFormat:FolioString(@"report.empty"), (unsigned long)count];
 }
 NSString *S(const xmlChar *p);
+void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps);
 NSString *trim(NSString *s);
 NSString *tag(xmlNodePtr p);
 NSString *get(xmlNodePtr p, NSString *k);

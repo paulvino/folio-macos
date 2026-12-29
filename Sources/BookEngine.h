@@ -2,6 +2,8 @@
 #import <Cocoa/Cocoa.h>
 #import "Diagnostics.h"
 static const NSUInteger FolioImageEdge = 1200;
+NSString *FolioOutputName(NSURL *source, BOOL epub);
+BOOL FolioSameFile(NSURL *source, NSURL *target);
 @interface FolioImageJob : NSObject
 @property(atomic, readonly) BOOL cancelled, retryAvailable;
 - (void)cancel;

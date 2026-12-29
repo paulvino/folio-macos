@@ -1,5 +1,21 @@
 #import "EnginePrivate.h"
 #import "PublicationZIP.h"
+#include <sys/stat.h>
+
+NSString *FolioOutputName(NSURL *source, BOOL epub) {
+    NSString *name = source.lastPathComponent;
+    if (epub && name.length) return name;
+    NSString *stem = name.stringByDeletingPathExtension;
+    return [(stem.length ? stem : FolioString(@"save.defaultName")) stringByAppendingString:@".epub"];
+}
+
+BOOL FolioSameFile(NSURL *source, NSURL *target) {
+    if (!source.isFileURL || !target.isFileURL) return NO;
+    struct stat a, b;
+    return !stat(source.fileSystemRepresentation, &a) && !stat(target.fileSystemRepresentation, &b)
+        && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
 @implementation FolioExportOptions
 + (instancetype)optionsFromDictionary:(NSDictionary *)values {
     FolioExportOptions *options = [FolioExportOptions new];
@@ -161,6 +177,7 @@ static NSUInteger chapterCount(NSArray *parts) {
     NSDictionary *user = options.metadata ?: @{};
     if (self.progress)
         self.progress((FolioProgress){ .stage = FolioRead });
+    if (FolioSameFile(input, out)) fail(FolioString(@"epub.new"));
     if (!extBook(input))
         fail(FolioString(@"ao3.instructions"));
     if (!self.pictures && ![out.pathExtension.lowercaseString isEqual:@"epub"])

@@ -212,7 +212,167 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
     });
 }
 
+// Limit changes to ordinary paragraphs in linear reading order. Never infer a
+// paragraph's role from a generated CSS class alone: notes can share it.
+static BOOL numberedClass(NSString *value, NSString *prefix) {
+    if (![value hasPrefix:prefix] || value.length == prefix.length) return NO;
+    return [[value substringFromIndex:prefix.length]
+            rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+}
+
+static BOOL neutralLayout(xmlNodePtr node) {
+    if (get(node,@"role").length || xmlHasNsProp(node,BAD_CAST "type",BAD_CAST "http://www.idpf.org/2007/ops") ||
+        xmlHasNsProp(node,BAD_CAST "space",XML_XML_NAMESPACE) ||
+        !oneOf(get(node,@"align").lowercaseString,@[@"",@"left",@"justify"])) return NO;
+    NSString *style = get(node,@"style").lowercaseString;
+    for (NSString *key in @[@"center",@"right",@"white-space",@"break-",@"float",@"position",@"display",@"border"])
+        if ([style containsString:key]) return NO;
+    return YES;
+}
+
+static BOOL narrativeBlock(xmlNodePtr node, BOOL *ao3) {
+    *ao3 = NO;
+    for (; node && node->type == XML_ELEMENT_NODE; node=node->parent) {
+        NSString *name = tag(node), *cl = get(node,@"class");
+        if (!oneOf(name,@[@"div",@"section",@"article",@"main",@"body"])) return NO;
+        if ([name isEqual:@"body"]) return *ao3 || (!cl.length && neutralLayout(node));
+        if ([cl isEqual:@"userstuff"] || numberedClass(cl,@"userstuff")) {
+            *ao3 = YES;
+        } else if (cl.length && !numberedClass(cl,@"calibre") &&
+                   !oneOf(cl,@[@"chapter",@"prose",@"bodytext"])) return NO;
+        if (!neutralLayout(node)) {
+            if (![get(node,@"role") isEqual:@"doc-chapter"] &&
+                ![get(node,@"type") isEqual:@"chapter"]) return NO;
+        }
+    }
+    return NO;
+}
+
+static NSString *const geometry = @"text-indent:1em!important;margin-top:0!important;margin-bottom:0!important;"
+                                   @"padding-top:0!important;padding-bottom:0!important;";
+
+// Some exports encode multiple prose paragraphs inside one p. Split only
+// plain, paired direct breaks in long narrative passages. Mixed lineation,
+// short lines, anchors on breaks and breaks within emphasis remain intact.
+static BOOL splitPairs(xmlNodePtr p, NSArray<NSValue *> *pairs) {
+    for (xmlAttrPtr a=p->properties; a; a=a->next)
+        if (!oneOf(S(a->name),@[@"class",@"lang",@"dir",@"align",@"style"])) return NO;
+    NSUInteger longest = 0;
+    NSMutableString *part = [NSMutableString string];
+    NSUInteger index = 0;
+    for (xmlNodePtr n=p->children; ; n=n->next) {
+        if (!n || (index < pairs.count && n == pairs[index].pointerValue)) {
+            if ([part rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) return NO;
+            longest = MAX(longest,part.length);
+            if (!n) break;
+            [part setString:@""];
+            n=n->next;
+            index++;
+        } else {
+            [part appendString:contents(n)];
+        }
+    }
+    if (longest < 80) return NO;
+
+    for (NSValue *value in pairs.reverseObjectEnumerator) {
+        xmlNodePtr first = value.pointerValue, second = first->next;
+        xmlNodePtr next = xmlNewNode(p->ns,p->name);
+        check(next != NULL);
+        xmlAddNextSibling(p,next);
+        for (xmlAttrPtr a=p->properties; a; a=a->next) {
+            xmlChar *value = xmlNodeListGetString(p->doc,a->children,1);
+            xmlAttrPtr copy = xmlNewNsProp(next,a->ns,a->name,value);
+            xmlFree(value);
+            check(copy != NULL);
+        }
+        while (second->next) {
+            xmlNodePtr child = second->next;
+            xmlUnlinkNode(child);
+            xmlAddChild(next,child);
+        }
+        xmlUnlinkNode(first);
+        xmlFreeNode(first);
+        xmlUnlinkNode(second);
+        xmlFreeNode(second);
+    }
+    return YES;
+}
+
+static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant) {
+    NSString *cl = get(p,@"class"), *style = get(p,@"style");
+    if ([style hasSuffix:geometry] || !neutralLayout(p) ||
+        (cl.length && ![cl isEqual:dominant] && !oneOf(cl,@[@"normal",@"MsoNormal",@"prose",@"bodytext",@"text"])))
+        return NO;
+    NSMutableArray *pairs = [NSMutableArray array];
+    for (xmlNodePtr n=nextElement(p,p); n; n=nextElement(n,p)) {
+        if ([tag(n) isEqual:@"br"]) {
+            if (!ao3 || n->parent != p || ![tag(n->next) isEqual:@"br"]) return NO;
+            for (xmlNodePtr br=n; ; br=br->next) {
+                for (xmlAttrPtr a=br->properties; a; a=a->next)
+                    if (!xmlStrEqual(a->name,BAD_CAST "class") || !numberedClass(get(br,@"class"),@"calibre")) return NO;
+                if (br != n) break;
+            }
+            [pairs addObject:[NSValue valueWithPointer:n]];
+            n=n->next;
+        } else if (!oneOf(tag(n),@[@"a",@"em",@"strong",@"i",@"b",@"u",@"s",@"strike",@"span",@"small",@"sub",@"sup",@"q"]) ||
+                   !neutralLayout(n)) return NO;
+    }
+    if ([contents(p) rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) return NO;
+    if (pairs.count && !splitPairs(p,pairs)) return NO;
+    set(p,@"style",[(style.length ? [style stringByAppendingString:@";"] : @"") stringByAppendingString:geometry]);
+    return YES;
+}
+
+static BOOL plainPublicationGap(xmlNodePtr n, NSString *dominant) {
+    if (![tag(n) isEqual:@"p"]) return NO;
+    for (xmlAttrPtr a=n->properties; a; a=a->next)
+        if (!xmlStrEqual(a->name,BAD_CAST "class") || ![get(n,@"class") isEqual:dominant]) return NO;
+    for (xmlNodePtr c=n->children; c; c=c->next) {
+        if (c->type == XML_TEXT_NODE && !trim(S(c->content)).length) continue;
+        if (![tag(c) isEqual:@"br"] || c->properties) return NO;
+    }
+    return YES;
+}
+
+static BOOL reflowChapter(xmlNodePtr root) {
+    BOOL changed = NO;
+    FOR_TREE(block,root) {
+        if (!oneOf(tag(block),@[@"body",@"div",@"section",@"article",@"main"])) continue;
+        BOOL ao3;
+        if (!narrativeBlock(block,&ao3)) continue;
+        NSCountedSet *classes = [NSCountedSet set];
+        NSUInteger count = 0;
+        for (xmlNodePtr n=block->children; n; n=n->next) {
+            if (![tag(n) isEqual:@"p"]) continue;
+            count++;
+            [classes addObject:get(n,@"class")];
+        }
+        if (count < 2 || (count * 2 <= xmlChildElementCount(block) && ao3)) continue;
+        NSString *dominant = nil;
+        if (ao3) for (NSString *cl in classes)
+            if (numberedClass(cl,@"calibre") && [classes countForObject:cl] > count/2) dominant = cl;
+        NSMutableArray *gaps = [NSMutableArray array], *gap = nil;
+        BOOL prose = NO;
+        for (xmlNodePtr n=block->children; n; n=n->next) @autoreleasepool {
+            if (n->type == XML_TEXT_NODE && !trim(S(n->content)).length) continue;
+            if (prose && plainPublicationGap(n,dominant)) {
+                if (!gap) gap = [NSMutableArray array];
+                [gap addObject:[NSValue valueWithPointer:n]];
+                continue;
+            }
+            prose = [tag(n) isEqual:@"p"] && styleParagraph(n,ao3,dominant);
+            if (prose && gap) [gaps addObject:gap];
+            else compactGaps(gaps);
+            gap = nil;
+            if (prose) changed = YES;
+        }
+        compactGaps(gaps);
+    }
+    return changed;
+}
+
 @implementation Publication {
+    NSMutableOrderedSet *_readingOrder;
     NSDictionary *_types;
     NSData *_original;
     NSDictionary *_files;
@@ -324,6 +484,7 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
     });
     NSMutableDictionary *meta = [NSMutableDictionary dictionary], *types = [NSMutableDictionary dictionary];
     NSMutableDictionary *ids = [NSMutableDictionary dictionary];
+    _readingOrder = [NSMutableOrderedSet orderedSet];
     NSMutableArray *images = [NSMutableArray array], *spine = [NSMutableArray array];
     readXML(_files[_package],@"package",^(xmlNodePtr root) {
         NSString *version = get(root,@"version");
@@ -391,6 +552,8 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
             if (![types[path] isEqual:@"application/xhtml+xml"] ||
                 [get(n,@"properties") containsString:@"layout-pre-paginated"]) fail(FolioString(@"epub.layout"));
             [spine addObject:path];
+            if (![path isEqual:nav] && ![get(n,@"linear") isEqual:@"no"])
+                [self->_readingOrder addObject:path];
         }
         check(spine.count && ([version isEqual:@"3.0"] ? nav != nil : ncx != nil));
         if (legacy && modern) check([legacy isEqual:modern]);
@@ -578,7 +741,16 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
         engine.rasterSources = [NSMutableDictionary dictionary];
         BOOL edit = cover || (remove && _hasCover);
         NSDictionary *files = edit ? [self edited:cover engine:engine] : _files;
-        [engine finishArchive:files original:edit ? nil : _original to:url exclusive:YES];
+        NSMutableDictionary *result = [files mutableCopy];
+        for (NSString *path in _readingOrder) @autoreleasepool {
+            [engine validateCancelled];
+            readXML(files[path],@"html",^(xmlNodePtr root) {
+                if (reflowChapter(root)) result[path] = serialize(root);
+            });
+        }
+        // The small-archive fast path must not discard chapter edits.
+        NSData *original = !edit && [result isEqualToDictionary:_files] ? _original : nil;
+        [engine finishArchive:result original:original to:url exclusive:YES];
         if (engine.preparedArchive.length != _original.length) {
             NSString *message = [NSString stringWithFormat:FolioString(@"budget.change"),
                                 (unsigned long)_original.length,(unsigned long)engine.preparedArchive.length];

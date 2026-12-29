@@ -105,7 +105,7 @@
 "epub.keep" = "Keep original";
 "epub.layout" = "Only reflowable EPUB 2/3 with XHTML chapters and standard relative paths is supported.";
 "epub.media" = "Unsupported media, scripts, media overlays or external manifest resources. No downloads were made.";
-"epub.new" = "Choose a new filename. Existing files are never replaced.";
+"epub.new" = "Choose another folder or a new name. Save to a new file.";
 "epub.none" = "No cover";
 "epub.offline" = "Offline copy. Details are read-only. Reset restores the original cover setting.";
 "epub.protection" = "Rights, loans or unsupported encryption detected. Only IDPF or Adobe font obfuscation is supported.";
