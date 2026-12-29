@@ -1,8 +1,8 @@
-# Folio Beta – ad hoc, без Developer ID и нотариализации
+# Folio – канал beta, ad hoc, без Developer ID и нотариализации
 
 ## Что можно проверить сейчас
 
-`bash build.sh beta-preview` создает в dist/beta-preview отдельный PRIVATE DMG и ZIP с Folio Beta.app, инструкцию EN/RU, примечания, статус и SHA256SUMS. Идентификатор заканчивается на .beta.preview. Нет feed, ключей и обновлений. Сборка не получает права на публикацию даже после QA. Не переименовывайте ее в публичный выпуск. Читайте INSTALL.md из своего комплекта. [Шаблон инструкции](BETA-INSTALL.md) получает имя файла, версию и статус до подписи.
+`bash build.sh beta-preview` создает в dist/beta-preview отдельный PRIVATE DMG и ZIP с Folio.app, инструкцию EN/RU, примечания, статус и SHA256SUMS. Идентификатор заканчивается на .beta.preview. Нет feed, ключей и обновлений. Сборка не получает права на публикацию даже после QA. Не переименовывайте ее в публичный выпуск. Читайте INSTALL.md из своего комплекта. [Шаблон инструкции](BETA-INSTALL.md) получает имя файла, версию и статус до подписи.
 
 На Mac с кешем SDK выполните `bash Tests/release.sh`, `python3 Tests/feed.py`, затем `python3 Tests/beta.py "путь к каталогу beta-preview из последней строки сборки"`. Для теста берется временная копия приложения. Доступ к Keychain имитируется, подписи ZIP и XML создает штатный sign_update на одноразовых ключах. Не передавайте туда настоящие ключи. Для теста установки см. [loopback](UPDATES.md). Он использует отдельные домены и служебные сборки 13 → 14.
 
@@ -12,15 +12,16 @@
 | --- | --- | --- |
 | Команда и результат | beta → dist/beta | release → dist/release |
 | Bundle ID | app.folio.htmltoepub.beta | app.folio.htmltoepub |
-| Приложение | Folio Beta.app | Folio.app |
+| Приложение | Folio.app | Folio.app |
 | Тег | beta-vV-N | vV-N |
-| Суффикс DMG и ZIP после universal | -BETA-ADHOC-NOT-NOTARIZED | нет |
+| Суффикс DMG после universal | нет | нет |
+| Суффикс ZIP после universal | -BETA-ADHOC-NOT-NOTARIZED | нет |
 | Файл в releases/latest/download | beta-adhoc-not-notarized.xml | appcast.xml |
 | Настройки и допуск | Beta.QAApproved и Beta.RightsApproved | Updates.QAApproved и все проверки Apple |
 | Sparkle account | folio-beta | folio-production |
 | Тег P-256 | app.folio.htmltoepub.beta.universal.v2 | app.folio.htmltoepub.universal.v1 |
 
-Профили используют разные репозитории GitHub. Владелец выбрал paulvino/folio-macos для исходников и beta. Production не настроен. Исключить также переадресации на общий репозиторий. [GitHub Latest](https://docs.github.com/en/rest/releases/releases#create-a-release) недоступен для prerelease и draft. Эта схема требует выделенного репозитория beta с обычными релизами, явно названными BETA AD HOC / NOT NOTARIZED. Не назначать beta в Latest стабильного канала. Если выделенного адреса нет, канал остается закрытым. Не подставлять URL стабильной версии. [Ссылка на последний файл](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) требует неизменного имени XML.
+Профили используют разные репозитории GitHub. Владелец выбрал paulvino/folio-macos для исходников и beta. Production не настроен. Исключить также переадресации на общий репозиторий. [GitHub Latest](https://docs.github.com/en/rest/releases/releases#create-a-release) недоступен для prerelease и draft. Эта схема требует выделенного репозитория beta с обычными релизами, с явным указанием статуса beta, подписи ad hoc и отсутствия нотариализации в описании. Не назначать beta в Latest стабильного канала. Если выделенного адреса нет, канал остается закрытым. Не подставлять URL стабильной версии. [Ссылка на последний файл](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) требует неизменного имени XML.
 
 ## Условия допуска
 
@@ -36,7 +37,11 @@
 
 Для обновлений остаются подписанный feed, точный bundle ID и URL, строгий рост номера, подпись EdDSA над проверенным ZIP и P-256 над результатом проверки universal. Оба канала используют один алгоритм snapshot и сверки хешей из C. Приложение доверяет сборщику, проверившему шесть Mach-O. Ни подписи обновления, ни положительный результат codesign --verify не означают разрешение Gatekeeper. При утрате доверия к ключам прекратить выдачу обновлений и согласовать безопасную ручную миграцию.
 
-## План 19 → 20
+## Сборка 22
+
+Название выпуска – Folio 1.10.0 (22). Каталог – dist/beta/Folio-1.10.0-22-universal. Загрузка для установки – Folio-1.10.0-22-universal.dmg. Сохранить служебное имя ZIP для Sparkle – сборки 19–21 сверяют полный URL через FolioUpdateURL. В обоих пакетах находится Folio.app. После обновления Sparkle может сохранить прежнее имя файла. Не заменять другую редакцию. Ссылки README перевести с 21 на 22 только после проверки опубликованного DMG.
+
+## Архивный план 19 → 20
 
 16 – только preview, 17 и 18 – служебные. При версии 1.10.0 планируются A (CFBundleVersion 19, HighestBuild 18) и B (20, 19). Сначала сверить внешний журнал, включая отозванные номера. При конфликте сдвинуть пару. После использования B поднять максимум до 20. В каждом новом кандидате сбросить QAApproved, синхронизировать документы, провести QA и отдельно зафиксировать его результат. Права на оригинальные материалы подтверждены владельцем. Не переносить QA и разрешение SHA с A на B.
 

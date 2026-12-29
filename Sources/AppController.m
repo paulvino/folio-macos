@@ -429,8 +429,6 @@ static NSScrollView *reportView(NSString *value) {
     NSMutableArray *lines = [NSMutableArray arrayWithObjects:FolioString(@"about.purpose"),
         [NSString stringWithFormat:FolioString(@"about.version"), bundle.infoDictionary[@"CFBundleShortVersionString"],
                           bundle.infoDictionary[@"CFBundleVersion"]], nil];
-    NSString *distribution = bundle.infoDictionary[@"FolioDistribution"];
-    if (distribution.length) [lines addObject:distribution];
     NSString *author = config[@"PublicAuthor"];
     if (author.length)
         [lines addObject:[NSString stringWithFormat:FolioString(@"about.author"), author]];
@@ -577,8 +575,7 @@ static NSScrollView *reportView(NSString *value) {
                                                      NSWindowStyleMaskMiniaturizable
                                              backing:NSBackingStoreBuffered
                                                defer:NO];
-    NSString *distribution = NSBundle.mainBundle.infoDictionary[@"FolioDistribution"];
-    self.win.title = distribution ? [@"Folio – " stringByAppendingString:distribution] : @"Folio";
+    self.win.title = @"Folio";
     self.win.delegate = self;
     self.win.releasedWhenClosed = NO;
     self.win.appearance = NSApp.appearance;

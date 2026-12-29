@@ -29,17 +29,20 @@ name = f'Folio-{version}-{build}-universal'
 identity = info['CFBundleIdentifier']
 approve = ['xcrun', 'swift', here/'architecture.swift', 'sign', info['FolioArchitectureKey']]
 beta = identity == 'app.folio.htmltoepub.beta'
-bundle = 'Folio Beta.app' if beta else 'Folio.app'
+bundle = 'Folio.app'
 feed = Path('beta-adhoc-not-notarized.xml' if beta else 'appcast.xml')
 public = 'FolioReleases' in info
 if public:
     mode = 'beta' if beta else 'release'
     settings = runpy.run_path(str(here/'channel.py'))['channel'](mode, build)
     base = 'https://github.com/'+settings['Repository']+'/releases'
+    dmg = Path(name+'.dmg')
     if beta:
         tag = 'beta-'+tag
         name += '-BETA-ADHOC-NOT-NOTARIZED'
         approve[3] = 'sign-beta'
+        if any(info.get(k) != 'Folio' for k in ('CFBundleDisplayName', 'CFBundleName')):
+            sys.exit('Invalid beta application name')
         if info.get('FolioDistribution') != 'BETA – AD HOC / NOT NOTARIZED' or info.get('FolioNotarized') is not False:
             sys.exit('Missing beta label')
     elif identity != 'app.folio.htmltoepub' or 'FolioDistribution' in info:
@@ -48,7 +51,7 @@ if public:
             or any(info.get(k) is not False for k in ('SUAllowsKeyRotationBeforeExtraction','SUAllowsPackageUpdates'))
             or info.get('SUSignedFeedFailureExpirationInterval') != 0):
         sys.exit('Unsafe Sparkle configuration')
-    if (sys.argv[4:] != [mode] or filename != name+'.zip' or not Path(name+'.dmg').is_file()
+    if (sys.argv[4:] != [mode] or filename != name+'.zip' or not dmg.is_file()
             or Path(app).name != bundle or info['FolioReleases'] != base
             or info['SUFeedURL'] != base+'/latest/download/'+feed.name
             or info['SUPublicEDKey'] != settings['PublicKey']
@@ -79,7 +82,7 @@ def check_archives():
 # Check and sign the very same private snapshot. Never infer slices from the
 # filename, the build directory or the feed. Recheck the outgoing file below.
 url = base+'/'+filename
-title = 'Folio Beta – AD HOC / NOT NOTARIZED' if beta else 'Folio'
+title = 'Folio'
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
     snapshot = Path(temp)/filename
     checked = digest(archive)

@@ -24,6 +24,8 @@ def unpack(src, dest):
     sp.run(['ditto','-x','-k',src,dest],check=True)
     return dest/'Folio.app'
 app = unpack(a,work/'installed')
+# Simulate the installed name used through build 21.
+app = app.rename(app.with_name('Folio Beta.app'))
 reference = unpack(a,work/'reference')
 target = unpack(b,work/'target')
 exe = app/'Contents/MacOS/Folio'
@@ -104,11 +106,15 @@ for case in ['latest','old','os','arch','feed','signature','file','interrupted',
     if case=='install':
         assert 'READY' in out and 'INSTALL' in out
         for _ in range(120):
+            if (work/'installed/Folio.app/Contents/Info.plist').is_file():
+                app = work/'installed/Folio.app'
+                exe = app/'Contents/MacOS/Folio'
             if app.exists() and (app/'Contents/Info.plist').exists() and config(app)['CFBundleVersion']=='14': break
             time.sleep(.25)
         verify(target)
         assert run('prefs')[0]==0
-        print('INSTALLED B VERIFIED',flush=True)
+        assert list((work/'installed').glob('*.app')) == [app]
+        print('INSTALLED B VERIFIED', app.name,flush=True)
     else:
         assert rc in (3,4) and 'READY' not in out
         assert ('DOWNLOAD' in out) == (case in ['file','interrupted'])

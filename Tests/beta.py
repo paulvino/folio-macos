@@ -15,9 +15,10 @@ with tempfile.TemporaryDirectory() as temp:
     os.chdir(work)
     run(['shasum','-a','256','-c','SHA256SUMS'],cwd=preview,check=True)
     run(['ditto','-x','-k',next(preview.glob('*.zip')),work],check=True)
-    app = work/'Folio Beta.app'
+    app = work/'Folio.app'
     plist = app/'Contents/Info.plist'
     info = plistlib.loads(plist.read_bytes())
+    assert info['CFBundleName'] == info['CFBundleDisplayName'] == 'Folio'
     assert info['CFBundleIdentifier']=='app.folio.htmltoepub.beta.preview'
     assert info['FolioNotarized'] is False and 'PRIVATE' in info['FolioDistribution']
     assert not {'SUPublicEDKey','SUFeedURL','FolioReleases','FolioArchitectureKey'} & info.keys()
@@ -50,7 +51,9 @@ with tempfile.TemporaryDirectory() as temp:
     beta.update(Repository='example/fixture',PublicKey=public,ArchitectureKey=arch,
                 QAApproved=True,RightsApproved=True)
     build, version = info['CFBundleVersion'],info['CFBundleShortVersionString']
-    name = f'Folio-{version}-{build}-universal-BETA-ADHOC-NOT-NOTARIZED'
+    name = f'Folio-{version}-{build}-universal'
+    for ext in ('zip','dmg'):
+        assert (preview/(name+'-PRIVATE.'+ext)).is_file()
     def save():
         Path('Release.plist').write_bytes(plistlib.dumps(config))
     def blocked():
@@ -93,13 +96,14 @@ configure_updates'''],env=dict(os.environ,FAULT=fault,ED=public,ARCH=arch,APP=st
             assert result.returncode
             plist.write_bytes(before)
     info = plistlib.loads(plist.read_bytes())
+    assert info['CFBundleName'] == info['CFBundleDisplayName'] == 'Folio'
     assert info['CFBundleIdentifier']=='app.folio.htmltoepub.beta'
     assert info['SUPublicEDKey']==public and info['FolioArchitectureKey']==arch
     assert info['SURequireSignedFeed'] and info['SUVerifyUpdateBeforeExtraction']
     assert info['SURequireFeedBundleIdentifier'] and not info['SUAllowsPackageUpdates']
     assert not info['SUAllowsKeyRotationBeforeExtraction'] and info['SUSignedFeedFailureExpirationInterval']==0
     run(['codesign','--force','--sign','-',app],check=True)
-    archive = Path(name+'.zip')
+    archive = Path(name+'-BETA-ADHOC-NOT-NOTARIZED.zip')
     run(['ditto','-c','-k','--keepParent',app,archive],check=True)
     Path(name+'.dmg').touch()  # presence only, DMG checked by build.sh
     feed = Path('beta-adhoc-not-notarized.xml')
@@ -122,7 +126,14 @@ configure_updates'''],env=dict(os.environ,FAULT=fault,ED=public,ARCH=arch,APP=st
                 else:
                     assert mode=='beta'
     run(signer+['--verify',feed],check=True)
-    item = ET.parse(feed).find('.//enclosure')
+    channel = ET.parse(feed).find('channel')
+    assert channel.findtext('title') == 'Folio'
+    assert channel.findtext('item/title') == f'Folio {version} ({build})'
+    install = (app/'Contents/Resources/INSTALL.md').read_text()
+    assert name+'.dmg' in install and 'Folio.app' in install and 'drag Folio Beta.app' not in install and 'перетащите Folio Beta.app' not in install
+    assert 'notarized this build' in install and 'не нотариализована' in install
+    assert 'Gatekeeper' in install and '@STATUS@' not in install
+    item = channel.find('item/enclosure')
     sig = item.attrib['{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature']
     run(signer+['--verify',archive,sig],check=True)
     assert item.attrib['url']==f'https://github.com/example/fixture/releases/download/beta-v{version}-{build}/{archive}'

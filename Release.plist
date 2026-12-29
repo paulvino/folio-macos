@@ -5,14 +5,14 @@
         <key>Repository</key><string></string>
         <key>PublicKey</key><string></string>
         <key>ArchitectureKey</key><string></string>
-        <key>HighestBuild</key><integer>20</integer>
+        <key>HighestBuild</key><integer>21</integer>
         <key>QAApproved</key><false/>
     </dict>
     <key>Beta</key><dict>
         <key>Repository</key><string>paulvino/folio-macos</string>
         <key>PublicKey</key><string>2CKBwlEfrnaDpWydlg7BVLyb3eYY7mBmylI1XF1Fckk=</string>
         <key>ArchitectureKey</key><string>BAJ5wt93mjldmvter2py1Y7BXV183/7RHRTf+Hof4d+JFFjC6mYJ+A1/rqiwJNSBKX7g+E4dUI5+3q4YieMcrc4=</string>
-        <key>QAApproved</key><true/>
+        <key>QAApproved</key><false/>
         <key>RightsApproved</key><true/>
     </dict>
     <key>Links</key><dict/>

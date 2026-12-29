@@ -17,7 +17,7 @@ if (any(k in info for k in ('SUFeedURL','SUPublicEDKey','FolioArchitectureKey','
     sys.exit('Unexpected channel or external integration')
 status = ('PRIVATE ' if private else '') + 'BETA – AD HOC / NOT NOTARIZED'
 identity = 'app.folio.htmltoepub.beta' + ('.preview' if private else '')
-info.update(CFBundleIdentifier=identity, CFBundleDisplayName='Folio Beta', CFBundleName='Folio Beta',
+info.update(CFBundleIdentifier=identity, CFBundleDisplayName='Folio', CFBundleName='Folio',
             FolioDistribution=status, FolioNotarized=False)
 plist.write_bytes(plistlib.dumps(info))
 install = Path('Release/BETA-INSTALL.md').read_text()
@@ -36,12 +36,14 @@ notes = f"""{header}
 AO3 HTML → EPUB 3 · Reflowable EPUB 2/3 · EN/RU
 Universal arm64 / x86_64 · macOS 12.0 deployment target
 
+• The app is now called Folio. The beta update channel is unchanged.
 • Send feedback from your email app with an optional, reviewable diagnostic summary.
 • New HTML exports use first-line indents and compact spacing for ordinary paragraphs. Existing EPUB styles are preserved.
 
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover.
 Physical Intel and macOS 12.0 unverified. Read INSTALL.md before opening the DMG.
 
+• Приложение теперь называется Folio. Канал бета-обновлений сохранен.
 • Отзыв можно отправить из почтовой программы. Перед отправкой можно проверить или отключить диагностическую сводку.
 • При экспорте из HTML у обычных абзацев появилась красная строка и уменьшились промежутки. Стили готовых EPUB сохраняются.
 

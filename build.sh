@@ -29,9 +29,6 @@ elif [[ $MODE == beta-preview || $MODE == beta ]]; then
   valid_build "$BUILD" || fail 'Invalid beta build'
   previous=$(plutil -extract Updates.HighestBuild raw Release.plist)
   valid_build "$previous" && (( previous >= 15 && BUILD > previous )) || fail 'Stale beta build'
-  BUNDLE="Folio Beta.app"
-  NAME="$NAME-BETA-ADHOC-NOT-NOTARIZED"
-  VOLUME="Folio Beta ADHOC NOT NOTARIZED"
   if [[ $MODE == beta-preview ]]; then
     NAME="$NAME-PRIVATE"
     VOLUME="PRIVATE $VOLUME"
@@ -45,6 +42,9 @@ elif [[ $MODE == release ]]; then
   authorize_release
   [[ ! -e dist/release/$NAME ]] || fail 'Release output already exists'
 fi
+ZIP="$NAME.zip"
+# Installed builds 19–21 require this exact enclosure URL.
+if [[ $MODE == beta ]]; then ZIP="$NAME-BETA-ADHOC-NOT-NOTARIZED.zip"; fi
 mkdir -p build dist
 TEMP_ROOT="${TMPDIR:-/tmp}"
 STAGE="$(mktemp -d "$TEMP_ROOT/folio-package.XXXXXX")"
@@ -102,8 +102,8 @@ check_slices "$APP"
 sign_app
 if [[ $MODE == release ]]; then notarize_app; fi
 if [[ $MODE != local ]]; then
-  ditto -c -k --keepParent "$APP" "$STAGE/$NAME.zip"
-  ditto -x -k "$STAGE/$NAME.zip" "$STAGE/check"
+  ditto -c -k --keepParent "$APP" "$STAGE/$ZIP"
+  ditto -x -k "$STAGE/$ZIP" "$STAGE/check"
   verify_code "$STAGE/check/$BUNDLE"
   python3 Release/compare.py "$APP" "$STAGE/check/$BUNDLE"
 fi
@@ -160,12 +160,12 @@ if [[ $MODE == beta-preview || $MODE == beta ]]; then
 else
   cp Release/{NOTES,INSTALL}.md "$OUT/"
 fi
-mv "$DMG" "$STAGE/$NAME.zip" "$OUT/"
+mv "$DMG" "$STAGE/$ZIP" "$OUT/"
 cd "$OUT"
-shasum -a 256 "$NAME.dmg" "$NAME.zip" >SHA256SUMS
+shasum -a 256 "$NAME.dmg" "$ZIP" >SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 if [[ $MODE == release || $MODE == beta ]]; then
-  python3 "$ROOT/Release/feed.py" "$SDKROOT_SPARKLE/bin/sign_update" "$APP" "$NAME.zip" "$MODE"
+  python3 "$ROOT/Release/feed.py" "$SDKROOT_SPARKLE/bin/sign_update" "$APP" "$ZIP" "$MODE"
   shasum -a 256 -c SHA256SUMS
   [[ ! -e $FINAL ]] || fail 'Release output already exists'
   python3 "$ROOT/Release/promote.py" "$OUT" "$FINAL"
