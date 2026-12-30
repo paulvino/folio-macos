@@ -38,13 +38,13 @@ Universal arm64 / x86_64 · macOS 12.0 or later
 
 - Improved conversion and optimization: more faithful chapter navigation, paragraph spacing, intentional scene breaks and special formatting. Folio avoids silently exporting incomplete HTML.
 - More reliable images and covers: stable illustration numbering, fewer duplicate downloads and cover resources, improved WebP handling, and responsive cover previews.
-- Safer export and cancellation, improved local diagnostics and correct language for generated book labels. A book's original text is not translated.
+- Safer export and cancellation, improved local diagnostics, and generated book labels in Russian for Russian books and English otherwise. A book's original text is not translated.
 
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover. Read INSTALL.md before opening the DMG.
 
 - Улучшены преобразование и оптимизация: более точное сохранение навигации по главам, интервалов между абзацами, намеренных разделителей сцен и особого оформления. Folio не экспортирует незаметно неполный HTML.
-- Надёжнее работа с иллюстрациями и обложками: стабильная нумерация картинок, меньше повторных загрузок и дублирующихся обложек, улучшена обработка WebP и скорость предпросмотра обложки.
-- Безопаснее экспорт и отмена, улучшена локальная диагностика, служебные подписи в книге соответствуют языку источника. Исходный текст книги не переводится.
+- Надёжнее работа с иллюстрациями и обложками: стабильная нумерация картинок, меньше повторных загрузок и дублирующихся обложек, улучшена обработка WebP, предпросмотр обложки не блокирует интерфейс.
+- Безопаснее экспорт и отмена, улучшена локальная диагностика; служебные подписи формируются на русском для русскоязычных книг и на английском в остальных случаях. Исходный текст книги не переводится.
 
 Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт. Перед открытием DMG прочитайте INSTALL.md.
 """
