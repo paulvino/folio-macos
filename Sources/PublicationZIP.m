@@ -48,8 +48,60 @@ static NSData *unpack(const Byte *data, unsigned packed, unsigned size, unsigned
     return out;
 }
 
-NSDictionary *ReadPublicationZIP(NSData *bytes) { return ReadPublicationZIPChecked(bytes,nil); }
-NSDictionary *ReadPublicationZIPChecked(NSData *bytes, void (^checkpoint)(void)) {
+static void requireMatch(BOOL ok) {
+    if (!ok) fail(FolioString(@"archive.failed"));
+}
+// A fixed-size inflate buffer, with cancellation before every read/compare.
+// Do not trust the central directory CRC or matching lengths as identity.
+static void verifyEntry(const Byte *data, unsigned packed, unsigned size, unsigned method,
+                        unsigned checksum, NSData *expected, void (^checkpoint)(void)) {
+    requireMatch(expected && expected.length==size);
+    const Byte *wanted=expected.bytes;
+    uLong crc=crc32(0,Z_NULL,0);
+    if (!method) {
+        requireZIP(size == packed);
+        for (NSUInteger offset=0;offset<size;) {
+            if (checkpoint) checkpoint();
+            NSUInteger n=MIN(ZIPChunk,size-offset);
+            requireMatch(!memcmp(data+offset,wanted+offset,n));
+            crc=crc32(crc,data+offset,(uInt)n);
+            offset+=n;
+        }
+    } else {
+        requireZIP(method==8);
+        Byte *buffer=malloc(ZIPChunk);
+        requireZIP(buffer!=NULL);
+        z_stream z={.next_in=(Bytef *)data};
+        BOOL initialized=NO;
+        @try {
+            requireZIP(inflateInit2(&z,-MAX_WBITS)==Z_OK);
+            initialized=YES;
+            int status;
+            do {
+                if (checkpoint) checkpoint();
+                if (!z.avail_in && z.total_in<packed)
+                    z.avail_in=(uInt)MIN(ZIPChunk,packed-z.total_in);
+                NSUInteger offset=z.total_out, in=z.total_in;
+                z.next_out=buffer;
+                z.avail_out=(uInt)ZIPChunk;
+                status=inflate(&z,Z_NO_FLUSH);
+                NSUInteger n=ZIPChunk-z.avail_out;
+                requireZIP(z.total_out<=size);
+                requireMatch(!n || !memcmp(buffer,wanted+offset,n));
+                crc=crc32(crc,buffer,(uInt)n);
+                requireZIP(status!=Z_OK || z.total_in!=in || z.total_out!=offset);
+            } while (status==Z_OK);
+            requireZIP(status==Z_STREAM_END && z.total_out==size && z.total_in==packed);
+        } @finally {
+            if (initialized) inflateEnd(&z);
+            free(buffer);
+        }
+    }
+    requireZIP(crc==checksum);
+    if (checkpoint) checkpoint();
+}
+
+static NSDictionary *walkPublicationZIP(NSData *bytes, NSDictionary *expected, void (^checkpoint)(void)) {
     if (checkpoint) checkpoint();
     const Byte *b = bytes.bytes;
     NSUInteger end = bytes.length;
@@ -64,7 +116,8 @@ NSDictionary *ReadPublicationZIPChecked(NSData *bytes, void (^checkpoint)(void))
     NSUInteger count = u16(e+10), directory = u32(e+16), pos = directory, total = 0;
     requireZIP(!u32(e+4) && count == u16(e+8) && count && count <= 10000 &&
                directory + u32(e+12) == tail);
-    NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    NSMutableDictionary *files = expected ? nil : [NSMutableDictionary dictionary];
+    NSUInteger checkedFiles=0;
     NSMutableSet *names = [NSMutableSet set];
     NSMutableIndexSet *used = [NSMutableIndexSet indexSet];
     for (NSUInteger i=0; i<count; i++) @autoreleasepool {
@@ -115,15 +168,36 @@ NSDictionary *ReadPublicationZIPChecked(NSData *bytes, void (^checkpoint)(void))
             fail(FolioString(@"epub.protection"));
         total += size;
         requireZIP(size <= 64*1024*1024 && total <= 320*1024*1024 && (!folder || !size));
-        NSData *data = unpack(b+start,(unsigned)packed,(unsigned)size,method,checkpoint);
-        requireZIP(crc32(0,data.bytes,(uInt)size) == u32(c+16));
+        if (expected) {
+            // Folder records were already excluded from the logical dictionary
+            // by the reader, but their ZIP data/CRC still must be checked.
+            NSData *want=folder ? [NSData data] : expected[name];
+            verifyEntry(b+start,(unsigned)packed,(unsigned)size,method,u32(c+16),want,checkpoint);
+        } else {
+            NSData *data = unpack(b+start,(unsigned)packed,(unsigned)size,method,checkpoint);
+            requireZIP(crc32(0,data.bytes,(uInt)size) == u32(c+16));
+            if (!folder) files[name] = data;
+        }
         if ([name isEqual:@"mimetype"])
             requireZIP(!offset && !method && !u16(local+28));
-        if (!folder) files[name] = data;
+        if (!folder) checkedFiles++;
     }
-    requireZIP(pos == tail && [files[@"mimetype"] isEqual:[@"application/epub+zip" dataUsingEncoding:NSUTF8StringEncoding]]);
+    requireZIP(pos == tail && [(expected ?: files)[@"mimetype"] isEqual:[@"application/epub+zip" dataUsingEncoding:NSUTF8StringEncoding]]);
+    if (expected) {
+        // The traversal verified unique names; count equality rules out
+        // missing expected entries, including mimetype itself.
+        requireMatch(checkedFiles==expected.count);
+    }
     if (checkpoint) checkpoint();
     return files;
+}
+NSDictionary *ReadPublicationZIP(NSData *bytes) { return ReadPublicationZIPChecked(bytes,nil); }
+NSDictionary *ReadPublicationZIPChecked(NSData *bytes, void (^checkpoint)(void)) {
+    return walkPublicationZIP(bytes,nil,checkpoint);
+}
+void VerifyPublicationZIP(NSData *bytes, NSDictionary<NSString *,NSData *> *expected, void (^checkpoint)(void)) {
+    requireMatch(expected!=nil);
+    walkPublicationZIP(bytes,expected,checkpoint);
 }
 
 // Emit classic ZIP records, UTF-8 filenames, no descriptors, stored mimetype first.

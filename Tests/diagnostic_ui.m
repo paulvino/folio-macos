@@ -5,6 +5,8 @@
 #endif
 #import "MockRelay.h"
 #import "CoverGallery.h"
+#import "Publication.h"
+#import "PublicationZIP.h"
 #import <objc/runtime.h>
 // Keep the real image decoder, but hold a synthetic A behind a test gate.
 // A queue regression cannot masquerade as progress: main-thread decoding
@@ -67,6 +69,7 @@ NSSharingService *testComposer(void) {
 - (void)unassign:(id)sender;
 - (void)clearCover:(id)sender;
 - (void)resetInput:(id)sender;
+- (void)scanPictures:(id)sender;
 - (BOOL)updaterShouldRelaunchApplication:(id)sender;
 - (void)setWorking:(BOOL)busy;
 - (void)runExport:(NSURL *)source to:(NSURL *)dest cover:(NSURL *)cover
@@ -448,6 +451,77 @@ int main(void) {
         assert(![controller valueForKey:@"input"] && !thumbnail.image);
         assert(!((NSButton *)[controller valueForKey:@"convert"]).enabled);
         assert(network.state == NSControlStateValueOff);
+        // Actual Controller path: load an HTML revision, mutate the file
+        // after metadata, rescan, and export the same selected revision.
+        // Also overwrite the manual cover in-place *after* its accepted
+        // preview. The final book must contain the selected old cover bytes.
+        NSURL *revisionURL=[NSURL fileURLWithPath:@"build/audit28-selected.html"];
+        NSString *revision=[[NSString stringWithContentsOfURL:source encoding:NSUTF8StringEncoding error:NULL]
+            stringByReplacingOccurrencesOfString:@"<img alt=\"Sample\">" withString:@""];
+        assert(revision.length);
+        assert([revision writeToURL:revisionURL atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        [controller load:revisionURL];
+        for (int i=0;i<20 && (![[controller valueForKey:@"metadataReady"] boolValue] || [[controller valueForKey:@"scanning"] boolValue]);i++) settle();
+        NSString *oldTitle=[title.stringValue copy];
+        assert([[controller valueForKey:@"sourceSnapshot"] bytes] && convert.enabled);
+        NSString *newRevision=[revision stringByReplacingOccurrencesOfString:@"Synthetic text" withString:@"Changed revision after selection."];
+        assert(![newRevision isEqual:revision]);
+        assert([newRevision writeToURL:revisionURL atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+        [controller scanPictures:nil];
+        for(int i=0;i<20 && [[controller valueForKey:@"scanning"] boolValue];i++) settle();
+        assert(convert.enabled && [title.stringValue isEqual:oldTitle]);
+        NSURL *manualURL=[NSURL fileURLWithPath:@"build/audit28-manual.png"];
+        assert([[NSData dataWithContentsOfURL:picture.url] writeToURL:manualURL atomically:YES]);
+        assert([controller useCover:manualURL]);waitForCover(controller);
+        FolioCoverSnapshot *snapshot=[controller valueForKey:@"coverSnapshot"];
+        assert(snapshot && thumbnail.image && convert.enabled);
+        assert([[NSData dataWithContentsOfURL:picture.url] isEqual:snapshot.bytes]);
+        // Replace the source with invalid image data: the selected bytes
+        // are independently owned and already validated.
+        assert([[@"not the selected picture" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:manualURL atomically:NO]);
+        NSURL *stable=[NSURL fileURLWithPath:[NSString stringWithFormat:@"build/audit28-ui-%@.epub",FolioLanguage()]];
+        [NSFileManager.defaultManager removeItemAtURL:stable error:NULL];
+        [controller setWorking:YES];job=[controller valueForKey:@"prepared"];[controller setValue:job forKey:@"job"];
+        [controller runExport:revisionURL to:stable cover:manualURL options:[controller exportOptions] job:job];
+        for (int i=0;i<40 && [[controller valueForKey:@"busy"] boolValue];i++) {
+            NSButton *accept=(id)findView(win.attachedSheet.contentView,FolioString(@"report.save"));
+            if (accept) [accept performClick:nil]; settle();
+        }
+        assert([[controller valueForKey:@"last"] isEqual:stable]);
+        NSDictionary *stableFiles=ReadPublicationZIP([NSData dataWithContentsOfURL:stable]);
+        NSString *chapter=[[NSString alloc] initWithData:stableFiles[@"EPUB/chapter-0001.xhtml"] encoding:NSUTF8StringEncoding];
+        assert([chapter containsString:@"Synthetic text"] && ![chapter containsString:@"Changed revision"]);
+        Publication *stableBook=[Publication open:stable gallery:YES operation:nil error:NULL];
+        assert(stableBook.current.width==480 && stableBook.current.height==720 && [stableBook.metadata[@"title"] isEqual:oldTitle]);
+        [controller load:revisionURL];
+        for (int i=0;i<20 && (![[controller valueForKey:@"metadataReady"] boolValue] || [[controller valueForKey:@"scanning"] boolValue]);i++) settle();
+        FolioHTMLSnapshot *reselected=[controller valueForKey:@"sourceSnapshot"];
+        assert([reselected.bytes isEqual:[NSData dataWithContentsOfURL:revisionURL]]);
+        assert(![controller valueForKey:@"coverSnapshot"] && ![controller valueForKey:@"cover"]);
+        [controller resetInput:nil];
+        printf("AppKit immutable source rescan, cover in-place overwrite, export and fresh selection OK.\n");
+        // Mandatory data stays intact when the additional layout cannot fit.
+        // Confirm that the real preview reports this before writing a file.
+        NSURL *near=[NSURL fileURLWithPath:@"build/audit28-layout-budget.epub"];
+        NSURL *nearResult=[NSURL fileURLWithPath:[NSString stringWithFormat:@"build/audit28-layout-%@.epub",FolioLanguage()]];
+        NSData *nearBytes=[NSData dataWithContentsOfURL:near];
+        assert(nearBytes.length==24000000);
+        [NSFileManager.defaultManager removeItemAtURL:nearResult error:NULL];
+        [controller load:near];
+        for (int i=0;i<20 && ![[controller valueForKey:@"metadataReady"] boolValue];i++) settle();
+        assert(convert.enabled);
+        [controller setWorking:YES];job=[controller valueForKey:@"prepared"];[controller setValue:job forKey:@"job"];
+        [controller runExport:near to:nearResult cover:nil options:[controller exportOptions] job:job];
+        NSButton *acceptFallback=(id)waitFor(win,FolioString(@"budget.save"));
+        assert(containsLabel(win.attachedSheet.contentView,FolioString(@"epub.layoutBudgetFallback")));
+        assert(![NSFileManager.defaultManager fileExistsAtPath:nearResult.path]);
+        [acceptFallback performClick:nil];
+        for (int i=0;i<20 && [[controller valueForKey:@"busy"] boolValue];i++) settle();
+        assert([[controller valueForKey:@"last"] isEqual:nearResult]);
+        assert([[NSData dataWithContentsOfURL:nearResult] isEqual:nearBytes] &&
+               [[NSData dataWithContentsOfURL:near] isEqual:nearBytes]);
+        [controller resetInput:nil];
+        printf("AppKit near-cap layout retention: localized warning before approval, byte-identical save OK.\n");
         assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
         assert([[defaults persistentDomainForName:domain][@"FolioUILanguage"] isEqual:FolioLanguage()]);
         if (ru)

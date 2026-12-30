@@ -13,3 +13,4 @@ BOOL oneOf(NSString *s, NSArray *list);
 NSString *anchorID(xmlNodePtr n);
 void materialize(NSArray<FolioPart *> *parts);
 NSDictionary *planAO3(xmlDocPtr x, NSOperation *operation);
+NSDictionary *planAO3WithLanguage(xmlDocPtr x, NSOperation *operation, NSString *language);

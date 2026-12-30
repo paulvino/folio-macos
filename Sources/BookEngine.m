@@ -3,7 +3,8 @@
 #include <limits.h>
 #import "EnginePrivate.h"
 #import "PublicationZIP.h"
-#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 NSString *FolioOutputName(NSURL *source, BOOL epub) {
     NSString *name = source.lastPathComponent;
@@ -18,6 +19,71 @@ BOOL FolioSameFile(NSURL *source, NSURL *target) {
     return !stat(source.fileSystemRepresentation, &a) && !stat(target.fileSystemRepresentation, &b)
         && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
+
+// Read exactly one bounded regular-file revision into owned, immutable bytes.
+// The descriptor protects against atomic replacement; size/timestamps detect
+// in-place edits during the read. O_NONBLOCK prevents waiting on a FIFO.
+NSData *FolioCaptureFile(NSURL *url, NSUInteger limit, NSOperation *operation) {
+    if (!url.isFileURL || operation.cancelled) return nil;
+    int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nil;
+    void *bytes = NULL;
+    @try {
+        struct stat before, after;
+        if (fstat(fd,&before) || !S_ISREG(before.st_mode) || before.st_size <= 0 ||
+            (uint64_t)before.st_size > limit) return nil;
+        NSUInteger size = (NSUInteger)before.st_size;
+        bytes = malloc(size);
+        if (!bytes) return nil;
+        for (NSUInteger offset=0; offset<size;) {
+            if (operation.cancelled) return nil;
+            ssize_t n=read(fd,(uint8_t *)bytes+offset,MIN(size-offset,256*1024));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return nil;
+            offset+=(NSUInteger)n;
+        }
+        if (operation.cancelled || fstat(fd,&after) || after.st_size!=before.st_size ||
+            before.st_mtimespec.tv_sec!=after.st_mtimespec.tv_sec ||
+            before.st_mtimespec.tv_nsec!=after.st_mtimespec.tv_nsec ||
+            before.st_ctimespec.tv_sec!=after.st_ctimespec.tv_sec ||
+            before.st_ctimespec.tv_nsec!=after.st_ctimespec.tv_nsec) return nil;
+        NSData *snapshot=[NSData dataWithBytesNoCopy:bytes length:size freeWhenDone:YES];
+        bytes=NULL;
+        return snapshot;
+    } @finally {
+        free(bytes);
+        close(fd);
+    }
+}
+static NSData *sourceDigest(NSData *bytes) {
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, hash);
+    return [NSData dataWithBytes:hash length:sizeof hash];
+}
+@interface FolioHTMLSnapshot ()
+@property(readwrite, copy) NSURL *url;
+@property(readwrite, copy) NSData *bytes, *digest;
+@end
+@implementation FolioHTMLSnapshot
+@end
+@interface FolioCoverSnapshot ()
+@property(readwrite, copy) NSURL *url;
+@property(readwrite, copy) NSData *bytes;
+@end
+@implementation FolioCoverSnapshot
++ (instancetype)capture:(NSURL *)url {
+    if (!oneOf(url.pathExtension.lowercaseString,@[@"jpg",@"jpeg",@"png",@"gif",@"webp",@"avif"])) return nil;
+    // Keep the existing supported cover type/size restrictions.
+    NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:NULL];
+    if (![attrs.fileType isEqual:NSFileTypeRegular]) return nil;
+    NSData *bytes=FolioCaptureFile(url,30*1024*1024,nil);
+    if (!bytes) return nil;
+    FolioCoverSnapshot *result=[FolioCoverSnapshot new];
+    result.url=url;
+    result.bytes=bytes;
+    return result;
+}
+@end
 
 @implementation FolioExportOptions
 + (instancetype)optionsFromDictionary:(NSDictionary *)values {
@@ -47,10 +113,15 @@ static NSUInteger chapterCount(NSArray *parts) {
     return [self suggestMetadata:u operation:op journal:[FolioLog new]];
 }
 + (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log {
+    return [self suggestMetadata:u operation:op journal:log snapshot:NULL];
+}
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log
+                       snapshot:(FolioHTMLSnapshot **)snapshot {
+    if (snapshot) *snapshot=nil;
     [log stage:FRead];
     FResult result = FError;
     @try {
-        NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+        NSData *d = FolioCaptureFile(u,FolioHTMLLimit,op);
         if (op.cancelled)
             return @{};
         [log inputBytes:d.length];
@@ -61,6 +132,14 @@ static NSUInteger chapterCount(NSArray *parts) {
                 return @{};
             [log chapters:chapterCount(planAO3(x, op)[@"parts"])];
             NSDictionary *metadata = op.cancelled ? @{} : metaFrom(x);
+            if (op.cancelled) return @{};
+            if (snapshot) {
+                FolioHTMLSnapshot *source=[FolioHTMLSnapshot new];
+                source.url=u;
+                source.bytes=d;
+                source.digest=sourceDigest(d);
+                *snapshot=source;
+            }
             result = FSuccess;
             return metadata;
         } @finally {
@@ -71,6 +150,13 @@ static NSUInteger chapterCount(NSArray *parts) {
     } @finally {
         [log finish:op.cancelled ? FCancel : result];
     }
+}
+- (NSData *)dataForCover:(NSURL *)cover {
+    if (self.coverSnapshot) {
+        if (![self.coverSnapshot.url isEqual:cover]) fail(FolioString(@"cover.corrupt"));
+        return self.coverSnapshot.bytes;
+    }
+    return [FolioCoverSnapshot capture:cover].bytes;
 }
 - (void)note:(NSString *)msg {
     [self.notes addObject:msg];
@@ -184,9 +270,16 @@ static NSString *physicalFile(NSString *path) {
 - (NSArray *)build:(NSURL *)input to:(NSURL *)out options:(FolioExportOptions *)options cover:(NSURL *)cover {
     FolioLog *log = self.journal = [FolioLog new];
     [log stage:self.pictures ? FGallery : FExport];
+    FolioCoverSnapshot *priorCover=self.coverSnapshot;
     @try {
-        if (cover)
+        if (cover) {
             [log stage:FSelect];
+            // CLI callers, which don't preview a cover in AppKit, still bind
+            // the selected file before any expensive rendering/downloads.
+            if (!self.coverSnapshot) self.coverSnapshot=[FolioCoverSnapshot capture:cover];
+            if (!self.coverSnapshot || ![self.coverSnapshot.url isEqual:cover])
+                fail(FolioString(@"cover.read"));
+        }
         [log stage:FRead];
         NSArray *items = [self assemble:input to:out options:options cover:cover];
         if (self.pictures) {
@@ -204,6 +297,8 @@ static NSString *physicalFile(NSString *path) {
     } @catch (NSException *exception) {
         [log finish:self.imageJob.cancelled ? FCancel : FError];
         @throw;
+    } @finally {
+        self.coverSnapshot=priorCover;
     }
 }
 - (NSArray *)assemble:(NSURL *)input to:(NSURL *)out options:(FolioExportOptions *)options cover:(NSURL *)cover {
@@ -240,33 +335,34 @@ static NSString *physicalFile(NSString *path) {
         }
         self.replacementNames = index;
     }
-    NSData *d = [NSData dataWithContentsOfURL:input options:NSDataReadingMappedIfSafe error:NULL];
+    FolioHTMLSnapshot *source=options.sourceSnapshot;
+    if (source && ![source.url isEqual:input]) fail(FolioString(@"engine.changed"));
+    NSData *d = source ? source.bytes : FolioCaptureFile(input,FolioHTMLLimit,nil);
+    [self validateCancelled];
     [log inputBytes:d.length];
     [log stage:FParse];
     xmlDocPtr xml = parseHTML(d, input);
     NSURL *tmp = nil;
     @try {
-        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-        CC_SHA256(d.bytes, (CC_LONG)d.length, digest);
-        NSData *hash = [NSData dataWithBytes:digest length:sizeof digest];
+        NSData *hash = source ? source.digest : sourceDigest(d);
         if (self.imageJob.sourceHash && ![self.imageJob.sourceHash isEqual:hash])
             fail(FolioString(@"engine.changed"));
         self.imageJob.sourceHash = hash;
-        NSDictionary *edition = planAO3(xml, nil);
+        NSMutableDictionary *m = [metaFrom(xml) mutableCopy];
+        [m addEntriesFromDictionary:user];
+        NSString *lang = FolioBookLanguage(m[@"language"]) ?: @"und";
+        m[@"language"] = lang;
+        self.bookLanguage = lang;
+        NSDictionary *edition = planAO3WithLanguage(xml, nil, lang);
         self.parts = edition[@"parts"];
         [log chapters:chapterCount(self.parts)];
         [log stage:FScan];
         self.posted = edition[@"url"];
 
-        NSMutableDictionary *m = [metaFrom(xml) mutableCopy];
-        self.bookLanguage = FolioBookLanguage(m[@"language"]) ?: @"und";
-        [m addEntriesFromDictionary:user];
         materialize(self.parts);
         [self indexParts];
         if (!trim(m[@"title"]).length)
             m[@"title"] = edition[@"rootTitle"];
-        NSString *lang = FolioBookLanguage(m[@"language"]) ?: @"und";
-        m[@"language"] = lang;
         NSString *uuid = [@"urn:uuid:" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
         xmlNodePtr root = xmlDocGetRootElement(xml);
         xmlNodePtr head = directTag(root, @"head", nil);
@@ -346,8 +442,7 @@ static NSString *physicalFile(NSString *path) {
                 NSURL *file = item.replacement ?: item.saved;
                 if (file)
                     @autoreleasepool {
-                        [self collectPicture:[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe
-                                                                     error:NULL] file:file];
+                        [self collectPicture:FolioCaptureFile(file,30*1024*1024,nil) file:file];
                     }
             }
             return [self.pictures sortedArrayUsingComparator:^NSComparisonResult(FolioPicture *a, FolioPicture *b) {

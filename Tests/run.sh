@@ -11,6 +11,7 @@ for f in Sources/*.m; do
 done
 sdk=$(xcrun --show-sdk-path)
 xcrun clang -Os -fobjc-arc -fobjc-arc-exceptions -fblocks -mmacosx-version-min=12.0 -isysroot "$sdk" -I"$sdk/usr/include/libxml2" -ISources -ITests -framework Cocoa -framework QuickLookUI -framework ImageIO -lxml2 -lz -lcurl -DFOLIO_TEST_TRANSPORT "${sources[@]}" Tests/fixture_main.m -o build/FolioFixture
+xcrun clang -Os -fobjc-arc -fobjc-arc-exceptions -fblocks -mmacosx-version-min=12.0 -isysroot "$sdk" -I"$sdk/usr/include/libxml2" -ISources -ITests -framework Cocoa -framework QuickLookUI -framework ImageIO -lxml2 -lz -lcurl -DFOLIO_TEST_TRANSPORT "${sources[@]}" Tests/test_audit28_epub_cancel.m -o build/Audit28RemapCancel
 python3 Tests/test_audit_parser.py
 python3 Tests/test_prose_audit.py
 python3 Tests/test_asset_slots.py
@@ -22,6 +23,13 @@ python3 Tests/test_audit_diagnostics.py
 python3 Tests/test_audit_cancellation.py
 python3 Tests/test_audit_metadata.py
 python3 Tests/test_localization.py
+# Audit 28: original regression fixtures exercise the shipping app and archive reader.
+python3 Tests/test_audit28_epub_budget.py
+python3 Tests/test_audit28_epub_compat.py
+python3 Tests/test_audit28_epub_cancel.py
+python3 Tests/test_audit28_html.py
+python3 Tests/test_audit28_roundtrip.py
+bash Tests/test_audit28_sessions.sh
 bash Tests/feedback.sh
 python3 Tests/test_folio.py
 python3 Tests/test_publication.py

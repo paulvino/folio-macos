@@ -1,8 +1,15 @@
 #import "FolioCSSTokens.h"
+#import "FolioSrcset.h"
 #import "Publication.h"
 #import "PublicationZIP.h"
 #import "ProseLayout.h"
 #import "EnginePrivate.h"
+
+@interface BookEngine (EPUBLayoutCandidates)
+- (NSUInteger)finishArchive:(NSDictionary *)input original:(NSData *)original
+          alternateLayout:(NSDictionary *(^)(BOOL compact))alternateLayout
+          originalBeforeLayout:(NSData *)originalBeforeLayout to:(NSURL *)url exclusive:(BOOL)exclusive;
+@end
 
 static void check(BOOL condition) {
     if (!condition) fail(FolioString(@"epub.structure"));
@@ -282,15 +289,19 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
         };
         void (^css)(NSString *) = ^(NSString *text) {
             if (!text.length) return;
-            if ([text containsString:@"\\"] || [text containsString:@"/*"]) *safe = NO;
+            // Deduplication is allowed for our ordinary inline geometry and
+            // non-dependent CSS; selectors/opaque reference syntax still
+            // block it rather than changing the author's selector semantics.
+            if ([text containsString:@"\\"] || [text containsString:@"/*"] ||
+                [text rangeOfString:@"\\[|@import|image-set|cross-fade|image\\s*\\(|src\\s*\\(" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location != NSNotFound)
+                *safe = NO;
             for (FolioCSSReference *ref in FolioCSSReferences(text)) target(ref.value);
         };
         if ([mime isEqual:@"text/css"]) {
             NSString *text = [[NSString alloc] initWithData:files[path] encoding:NSUTF8StringEncoding];
             check(text != nil);
             css(text);
-            if ([text rangeOfString:@"url|@import|image-set|\\[" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location != NSNotFound)
-                *safe = NO;
+            // All actual CSS dependencies are checked by css() above.
         } else if (rootName) readXMLChecked(files[path],rootName,checkpoint,^(xmlNodePtr root) {
             NSMutableSet *ids = [NSMutableSet set];
             anchors[path] = ids;
@@ -305,16 +316,19 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
                     check(![ids containsObject:uid]);
                     [ids addObject:uid];
                 }
-                if ([t isEqual:@"style"]) { css(contents(n)); *safe = NO; }
-                if ([t isEqual:@"svg"] || get(n,@"style").length) *safe = NO;
+                if ([t isEqual:@"style"]) css(contents(n));
+                if ([t isEqual:@"svg"]) *safe = NO;
                 for (xmlAttrPtr a=n->properties; a; a=a->next) {
                     NSString *name = S(a->name);
-                    NSString *ref = get(n,name);
-                    if ([name isEqual:@"style"] || [ref containsString:@"url("]) css(ref);
+                    xmlChar *raw=xmlNodeListGetString(n->doc,a->children,1);
+                    NSString *ref=S(raw); xmlFree(raw);
+                    BOOL svg=n->ns && xmlStrEqual(n->ns->href,BAD_CAST "http://www.w3.org/2000/svg");
+                    if ([name isEqual:@"style"] || (svg &&
+                        [@[@"fill",@"stroke",@"filter",@"mask",@"clip-path",@"marker",@"marker-start",@"marker-mid",@"marker-end",@"cursor",@"color-profile"] containsObject:name])) css(ref);
                     if ([name isEqual:@"src"] && [t isEqual:@"img"]) check(trim(ref).length > 0);
                     if ([name isEqual:@"srcset"]) {
                         *safe = NO;
-                        for (NSString *part in [ref componentsSeparatedByString:@","]) target(tokens(part).firstObject);
+                        for (FolioSrcsetCandidate *candidate in FolioSrcsetCandidates(ref)) target(candidate.url);
                     }
                     if (![@[@"src",@"href",@"poster",@"longdesc",@"background"] containsObject:name]) continue;
                     if (aliases && [t isEqual:@"img"] && [name isEqual:@"src"] && !a->ns &&
@@ -345,8 +359,12 @@ static void checkTargets(NSDictionary *files, NSDictionary *types, NSString *pac
             NSString *href = get(n,@"href");
             if (!href.length || [href containsString:@":"]) continue;
             NSString *key = resolve(package,href);
-            check(types[key] != nil);
-            if (aliases[key]) *safe = NO;
+            BOOL record=opfElement(n,n->parent,@"link") && [tag(n->parent) isEqual:@"metadata"] &&
+                        [tokens(get(n,@"rel")) containsObject:@"record"];
+            // Linked metadata records are not publication resources and may
+            // legitimately be absent from the manifest. They must still exist.
+            check(types[key] != nil || (record && files[key] != nil));
+            if (aliases[key] || (record && !types[key])) *safe = NO;
             NSString *fragment = [href componentsSeparatedByString:@"#"].lastObject;
             if ([href containsString:@"#"] && fragment.length && anchors[key])
                 check([anchors[key] containsObject:fragment.stringByRemovingPercentEncoding]);
@@ -365,21 +383,7 @@ static BOOL numberedClass(NSString *value, NSString *prefix) {
 // A wrapper's arbitrary class is not a semantic boundary. Protect known
 // non-narrative contexts even when they are nested inside an explicit chapter.
 static BOOL specialContext(xmlNodePtr node) {
-    static NSRegularExpression *special;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        special = [NSRegularExpression regularExpressionWithPattern:
-            @"(?:^|[^a-z])(?:verse|poem|poetry|stanza|lyrics|haiku|linegroup|epigraph|quote|quotation|blockquote|"
-             "caption|figcaption|figure|illustration|image|photo|credit|byline|author|notes?|footnotes?|endnotes?|"
-             "title|subtitle|heading|header|footer|toc|nav|preface|dedication|copyright|colophon|metadata|meta|"
-             "message|letter|address|list|code|pre|scene|separator|divider|ornament|center(?:ed)?|right)(?![a-z])"
-            options:NSRegularExpressionCaseInsensitive error:NULL];
-    });
-    for (NSString *key in @[@"class",@"id"]) {
-        NSString *value = get(node,key);
-        if (value.length && [special firstMatchInString:value options:0 range:NSMakeRange(0,value.length)]) return YES;
-    }
-    return NO;
+    return FolioProseContextProtected(node);
 }
 
 static BOOL neutralLayout(xmlNodePtr node, BOOL container) {
@@ -393,14 +397,7 @@ static BOOL neutralLayout(xmlNodePtr node, BOOL container) {
             if (!container || !oneOf(type,@[@"bodymatter",@"chapter",@"part",@"division",@"subchapter",@"prologue",@"epilogue"]))
                 return NO;
     }
-    if (xmlHasNsProp(node,BAD_CAST "space",XML_XML_NAMESPACE) || xmlHasProp(node,BAD_CAST "hidden") ||
-        !oneOf(get(node,@"align").lowercaseString,@[@"",@"left",@"justify"])) return NO;
-    NSString *style = get(node,@"style").lowercaseString;
-    if (style.length && [style rangeOfString:@"text-align\\s*:\\s*(right|end)" options:NSRegularExpressionSearch].location != NSNotFound)
-        return NO;
-    for (NSString *key in @[@"center",@"white-space",@"break-",@"float",@"position",@"display",@"border"])
-        if ([style containsString:key]) return NO;
-    return YES;
+    return !FolioProseInlineProtected(node);
 }
 
 static BOOL narrativeBlock(xmlNodePtr node, BOOL *ao3) {
@@ -494,7 +491,7 @@ static NSString *originalClass(xmlNodePtr p, NSString *marker) {
     return [without componentsJoinedByString:@" "];
 }
 
-static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString *marker, BOOL compact, FolioProseLayout *layout, BOOL *matched) {
+static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString *marker, BOOL compact, FolioProseLayout *layout, BOOL *matched, BOOL *retainedForCSS) {
     *matched = NO;
     NSString *cl = originalClass(p,marker), *style = get(p,@"style");
     BOOL alreadyStyled = [style hasSuffix:geometry] || [tokens(get(p,@"class")) containsObject:marker];
@@ -519,6 +516,15 @@ static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString 
                    !neutralLayout(n,NO)) return NO;
     }
     if ([contents(p) rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) return NO;
+    NSString *newStyle=[(style.length ? [style stringByAppendingString:@";"] : @"") stringByAppendingString:geometry];
+    // Adding a class or style can change [class=...], [class], [style]
+    // and similar authored selector matches. Leave this paragraph and its
+    // original lineation alone if either attribute change is unsafe.
+    if (![layout mayAugmentClass:p className:marker] ||
+        (!alreadyStyled && !compact && ![layout maySetStyle:p style:newStyle])) {
+        *retainedForCSS=YES;
+        return NO;
+    }
     // Already compacted paragraphs from earlier Folio versions only need the
     // CSS fallback. Do not compact their gaps a second time on a repeat pass.
     if (alreadyStyled) {
@@ -527,7 +533,10 @@ static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString 
     }
     // A linked declaration cannot reliably outrank an inline !important. On
     // budget-constrained chapters retain such author styles instead.
-    if (compact && [style.lowercaseString containsString:@"!important"]) return NO;
+    if (compact && [style.lowercaseString containsString:@"!important"]) {
+        *retainedForCSS=YES;
+        return NO;
+    }
     if (pairs.count && !splitPairs(p,pairs)) return NO;
     if (leading) {
         xmlUnlinkNode(leading);
@@ -537,7 +546,7 @@ static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString 
         xmlUnlinkNode(trailing);
         xmlFreeNode(trailing);
     }
-    if (!compact) set(p,@"style",[(style.length ? [style stringByAppendingString:@";"] : @"") stringByAppendingString:geometry]);
+    if (!compact) set(p,@"style",newStyle);
     *matched = YES;
     return YES;
 }
@@ -633,7 +642,7 @@ static BOOL linkReflowCSS(xmlNodePtr head, NSString *path, NSString *cssPath) {
     return YES;
 }
 
-static BOOL reflowChapter(xmlNodePtr root, NSString *marker, NSString *path, NSString *cssPath, BOOL compact, FolioProseLayout *layout, BOOL *usesCSS) {
+static BOOL reflowChapter(xmlNodePtr root, NSString *marker, NSString *path, NSString *cssPath, BOOL compact, FolioProseLayout *layout, BOOL *usesCSS, BOOL *retainedForCSS) {
     BOOL changed = NO;
     xmlNodePtr head=direct(root,@"head");
     if (compact && !head) return NO;
@@ -664,7 +673,7 @@ static BOOL reflowChapter(xmlNodePtr root, NSString *marker, NSString *path, NSS
                 continue;
             }
             BOOL matched=NO;
-            prose = [tag(n) isEqual:@"p"] && styleParagraph(n,ao3,dominant,marker,compact,layout,&matched);
+            prose = [tag(n) isEqual:@"p"] && styleParagraph(n,ao3,dominant,marker,compact,layout,&matched,retainedForCSS);
             if (matched && head) {
                 marked=YES;
                 NSString *cl=get(n,@"class");
@@ -801,10 +810,11 @@ static NSString *mappedRasterReference(NSString *from, NSString *value, NSDictio
     return [relativeHref(from,replacement) stringByAppendingString:
             suffix.location==NSNotFound ? @"" : [ref substringFromIndex:suffix.location]];
 }
-static NSString *mappedRasterCSS(NSString *from, NSString *text, NSDictionary *paths) {
+static NSString *mappedRasterCSS(NSString *from, NSString *text, NSDictionary *paths, void (^checkpoint)(void)) {
     NSMutableString *result=[text mutableCopy];
     BOOL changed=NO;
     for (FolioCSSReference *ref in [FolioCSSReferences(text) reverseObjectEnumerator]) {
+        if (checkpoint) checkpoint();
         NSString *mapped=mappedRasterReference(from,ref.value,paths);
         if (![mapped isEqual:ref.value]) {
             [result replaceCharactersInRange:ref.tokenRange withString:FolioCSSURL(mapped)];
@@ -824,15 +834,12 @@ static NSString *mappedRasterCSS(NSString *from, NSString *text, NSDictionary *p
     return result;
 }
 static NSString *mappedRasterSrcset(NSString *from, NSString *value, NSDictionary *paths) {
-    NSMutableArray *parts=[NSMutableArray array];
-    for (NSString *part in [value componentsSeparatedByString:@","]) {
-        NSString *ref=tokens(part).firstObject;
-        NSString *mapped=mappedRasterReference(from,ref,paths);
-        if (!ref.length || [mapped isEqual:ref]) { [parts addObject:part]; continue; }
-        NSRange range=[part rangeOfString:ref];
-        [parts addObject:[part stringByReplacingCharactersInRange:range withString:mapped]];
+    NSMutableString *result=[value mutableCopy];
+    for (FolioSrcsetCandidate *candidate in [FolioSrcsetCandidates(value) reverseObjectEnumerator]) {
+        NSString *mapped=mappedRasterReference(from,candidate.url,paths);
+        if (![mapped isEqual:candidate.url]) [result replaceCharactersInRange:candidate.urlRange withString:mapped];
     }
-    return [parts componentsJoinedByString:@","];
+    return result;
 }
 
 static void recordRasterAttribute(NSMutableDictionary *changes, NSString *name, NSString *source, NSString *output) {
@@ -849,8 +856,14 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
     if (!setValue.length) setValue=trim(get(node,@"src"));
     NSMutableSet *found=[NSMutableSet set];
     BOOL changed=NO, unknown=NO;
-    for (NSString *part in [setValue componentsSeparatedByString:@","]) {
-        NSString *ref=tokens(part).firstObject;
+    for (FolioSrcsetCandidate *candidate in FolioSrcsetCandidates(setValue)) {
+        NSString *ref=candidate.url;
+        if ([ref.lowercaseString hasPrefix:@"data:image/"]) {
+            NSString *header=[[ref componentsSeparatedByString:@","].firstObject substringFromIndex:5];
+            NSString *type=[header componentsSeparatedByString:@";"].firstObject.lowercaseString;
+            if (type.length) [found addObject:type]; else unknown=YES;
+            continue;
+        }
         if (!ref.length || [ref hasPrefix:@"//"] || [ref containsString:@":"] || [ref hasPrefix:@"#"]) { unknown=YES; continue; }
         NSString *original=resolve(path,ref);
         NSString *type=media[original] ?: types[original];
@@ -873,13 +886,19 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
 }
 + (NSDictionary *)remapRasters:(NSDictionary *)files types:(NSDictionary *)types
                        paths:(NSDictionary<NSString *,NSString *> *)paths media:(NSDictionary<NSString *,NSString *> *)media {
-    if (!paths.count) return files;
-    Publication *book=[Publication new]; book->_files=files; [book inspect:NO operation:nil];
+    return [self remapRasters:files types:types paths:paths media:media checkpoint:nil resultTypes:NULL];
+}
++ (NSDictionary *)remapRasters:(NSDictionary *)files types:(NSDictionary *)types
+                       paths:(NSDictionary<NSString *,NSString *> *)paths media:(NSDictionary<NSString *,NSString *> *)media
+                  checkpoint:(void (^)(void))checkpoint resultTypes:(NSDictionary **)resultTypes {
+    if (!paths.count) { if (resultTypes) *resultTypes=types; return files; }
+    Publication *book=[Publication new]; book->_files=files; [book inspect:NO operation:nil checkpoint:checkpoint];
     NSString *package=book->_package;
     NSMutableDictionary *out=[files mutableCopy];
     NSMutableDictionary<NSString *,NSMutableSet<NSArray<NSString *> *> *> *attributeChanges=[NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *styleSources=[NSMutableArray array];
     for (NSString *path in paths) {
+        if (checkpoint) checkpoint();
         NSString *target=paths[path];
         check(files[path] && ([path isEqual:target] || !files[target]));
         if (![path isEqual:target]) {
@@ -888,6 +907,7 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
         }
     }
     for (NSString *path in files) @autoreleasepool {
+        if (checkpoint) checkpoint();
         if (paths[path] || [path isEqual:@"mimetype"] || [path isEqual:@"META-INF/container.xml"] ||
             [path isEqual:@"META-INF/encryption.xml"]) continue;
         NSString *type=types[path];
@@ -897,7 +917,7 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
             NSString *text=[[NSString alloc] initWithData:files[path] encoding:NSUTF8StringEncoding];
             check(text!=nil);
             [styleSources addObject:text];
-            NSString *mapped=mappedRasterCSS(path,text,paths);
+            NSString *mapped=mappedRasterCSS(path,text,paths,checkpoint);
             if (![mapped isEqual:text]) out[path]=[mapped dataUsingEncoding:NSUTF8StringEncoding];
             continue;
         }
@@ -905,9 +925,11 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
         NSString *expected=opf ? @"package" : @{@"application/xhtml+xml":@"html",@"image/svg+xml":@"svg",
           @"application/x-dtbncx+xml":@"ncx"}[type ?: @""];
         if (!expected) fail(FolioString(@"image.relink"));
-        readXML(files[path],expected,^(xmlNodePtr root) {
+        readXMLChecked(files[path],expected,checkpoint,^(xmlNodePtr root) {
             BOOL changed=NO;
+            NSUInteger visits=0;
             FOR_TREE(n,root) {
+                if (checkpoint && !(++visits & 1023)) checkpoint();
                 BOOL item=opf && [tag(n) isEqual:@"item"];
                 if (item) {
                     NSString *ref=get(n,@"href"), *original=resolve(path,ref);
@@ -917,10 +939,14 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
                     }
                 }
                 if ([tag(n) isEqual:@"style"]) {
-                    NSString *old=contents(n), *mapped=mappedRasterCSS(path,old,paths);
+                    NSString *old=contents(n), *mapped=mappedRasterCSS(path,old,paths,checkpoint);
                     [styleSources addObject:old];
                     if (![mapped isEqual:old]) {
-                        xmlNodeSetContent(n,BAD_CAST mapped.UTF8String);
+                        // CSS is literal text, not XML entity syntax. A raw
+                        // ampersand in a CSS string must survive the rewrite.
+                        xmlNodeSetContent(n,NULL);
+                        check(xmlAddChild(n,xmlNewText(BAD_CAST mapped.UTF8String))!=NULL);
+                        check([contents(n) isEqual:mapped]);
                         changed=YES;
                     }
                 }
@@ -942,7 +968,7 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
                         mapped=mappedRasterReference(path,old,paths);
                     else if ([@[@"style",@"fill",@"stroke",@"filter",@"mask",@"clip-path",@"marker",
                                  @"marker-start",@"marker-mid",@"marker-end"] containsObject:name])
-                        mapped=mappedRasterCSS(path,old,paths);
+                        mapped=mappedRasterCSS(path,old,paths,checkpoint);
                     if (![mapped isEqual:old]) {
                         if (!opf) recordRasterAttribute(attributeChanges,name,old,mapped);
                         xmlSetNsProp(n,a->ns,a->name,BAD_CAST mapped.UTF8String);
@@ -953,9 +979,12 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
             if (changed) out[path]=serialize(root);
         });
     }
-    for (NSString *css in styleSources)
+    for (NSString *css in styleSources) {
+        if (checkpoint) checkpoint();
         if (!FolioCSSAttributeRemapSafe(css,attributeChanges)) fail(FolioString(@"image.relink"));
-    [self inspectFiles:out];
+    }
+    NSDictionary *checked=[self inspectFiles:out checkpoint:checkpoint];
+    if (resultTypes) *resultTypes=checked;
     return out;
 }
 // Restrict merging to plain siblings with simple names and no OPF ID consumers.
@@ -1229,32 +1258,125 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
     _pictures = [engine.pictures copy];
 }
 
-// A chapter may share its image with a dedicated cover page. Only retarget
-// a clearly marked, image-only wrapper, never rewrite the shared image.
-- (void)updateWrapper:(NSString *)path image:(NSString *)image owned:(BOOL)owned files:(NSMutableDictionary *)files {
-    readXML(_files[path],@"html",^(xmlNodePtr root) {
-        xmlNodePtr body = direct(root,@"body"), picture = NULL;
-        if (!body || trim(contents(body)).length) return;
+// EPUB semantics can explicitly identify a cover page even when its filename
+// and manifest ID are arbitrary. A landmark is also a semantic designation.
+static BOOL coverSemantic(xmlNodePtr node, NSString *semantic) {
+    xmlChar *type=xmlGetNsProp(node,BAD_CAST "type",BAD_CAST "http://www.idpf.org/2007/ops");
+    NSArray *value=tokens(S(type)); xmlFree(type);
+    return [value containsObject:semantic];
+}
+static BOOL svgNode(xmlNodePtr node) {
+    return node && node->ns && xmlStrEqual(node->ns->href,BAD_CAST "http://www.w3.org/2000/svg");
+}
+static BOOL localCoverRef(NSString *path,NSString *ref,NSDictionary *types) {
+    if (!ref.length || [ref containsString:@":"] || [ref hasPrefix:@"//"] || [ref hasPrefix:@"#"] ||
+        [ref containsString:@"?"] || [ref containsString:@"#"]) return NO;
+    return [types[resolve(path,ref)] hasPrefix:@"image/"];
+}
+static BOOL coverCandidates(NSString *path,NSString *value,NSDictionary *types) {
+    NSArray *candidates=FolioSrcsetCandidates(value);
+    if (!candidates.count) return NO;
+    for (FolioSrcsetCandidate *candidate in candidates)
+        if (!localCoverRef(path,candidate.url,types)) return NO;
+    return YES;
+}
+// Do not change any shared raster in place. Retarget only a dedicated wrapper
+// with one logical image; its responsive variants and SVG title/desc are part
+// of that same visual. An author's mixed title page remains unchanged.
+- (BOOL)updateWrapper:(NSString *)path image:(NSString *)image media:(NSString *)media
+                owned:(BOOL)owned explicit:(BOOL)explicit files:(NSMutableDictionary *)files engine:(BookEngine *)engine {
+    __block BOOL updated=NO;
+    readXMLChecked(_files[path],@"html",^{ [engine validateCancelled]; },^(xmlNodePtr root) {
+        xmlNodePtr body=direct(root,@"body"), picture=NULL, responsive=NULL;
+        if (!body) return;
+        NSMutableArray<NSValue *> *sources=[NSMutableArray array];
+        NSMutableArray<NSString *> *styles=[NSMutableArray array];
+        NSUInteger visits=0;
         FOR_TREE(n,body) {
-            NSString *t = tag(n);
-            if ([t isEqual:@"img"] || [t isEqual:@"image"]) {
-                if (picture) return;
-                picture = n;
-            } else if (![@[@"body",@"div",@"p",@"section",@"span",@"svg",@"g",@"figure",@"a"] containsObject:t])
-                return;
+            if (!(++visits & 1023)) [engine validateCancelled];
+            NSString *t=tag(n);
+            BOOL svgLabel=svgNode(n) && oneOf(t,@[@"title",@"desc"]);
+            if (svgLabel) {
+                if (elementStart(n->children)) return;
+                continue;
+            }
+            for (xmlNodePtr child=n->children;child;child=child->next)
+                if ((child->type==XML_TEXT_NODE || child->type==XML_CDATA_SECTION_NODE) && trim(S(child->content)).length) return;
+            if (oneOf(t,@[@"img",@"image"])) {
+                if (picture || ([t isEqual:@"image"] && !svgNode(n))) return;
+                picture=n;
+            } else if ([t isEqual:@"picture"]) {
+                if (responsive) return;
+                responsive=n;
+            } else if ([t isEqual:@"source"]) {
+                if (n->parent!=responsive || !responsive) return;
+                [sources addObject:[NSValue valueWithPointer:n]];
+            } else if (!oneOf(t,@[@"body",@"div",@"p",@"section",@"span",@"svg",@"g",@"figure",@"a"])) return;
         }
-        if (!picture) return;
-        const xmlChar *key = BAD_CAST ([tag(picture) isEqual:@"img"] ? "src" : "href");
-        xmlAttrPtr attr = xmlHasProp(picture,key);
-        if (!attr || !attr->children) return;
-        NSString *old = get(picture,S(key));
-        if ([old containsString:@":"] || [old hasPrefix:@"//"]) return;
-        NSString *oldPath = resolve(path,old);
-        if ([oldPath isEqual:image] || (!owned && self->_coverPath && ![oldPath isEqual:self->_coverPath])) return;
-        NSString *relative=relativeHref(path,image);
-        xmlSetNsProp(picture,attr->ns,key,BAD_CAST relative.UTF8String);
-        files[path] = serialize(root);
+        if (!picture || (responsive && (picture->parent!=responsive || ![tag(picture) isEqual:@"img"]))) return;
+        NSString *relative=relativeHref(path,image), *primary=nil;
+        NSMutableArray<NSArray *> *edits=[NSMutableArray array];
+        NSMutableDictionary *changes=[NSMutableDictionary dictionary];
+        void (^change)(xmlNodePtr,xmlAttrPtr,NSString *)=^(xmlNodePtr n,xmlAttrPtr a,NSString *value) {
+            xmlChar *raw=xmlNodeListGetString(n->doc,a->children,1);
+            NSString *old=S(raw); xmlFree(raw);
+            if ([old isEqual:value]) return;
+            NSString *name=S(a->name);
+            if (!changes[name]) changes[name]=[NSMutableSet set];
+            [changes[name] addObject:@[old,value]];
+            [edits addObject:@[[NSValue valueWithPointer:n],[NSValue valueWithPointer:a],value]];
+        };
+        BOOL htmlImage=[tag(picture) isEqual:@"img"];
+        for (xmlAttrPtr attr=picture->properties;attr;attr=attr->next) {
+            NSString *key=S(attr->name);
+            xmlChar *raw=xmlNodeListGetString(picture->doc,attr->children,1);
+            NSString *old=S(raw); xmlFree(raw);
+            if ([key isEqual:(htmlImage?@"src":@"href")]) {
+                if (!localCoverRef(path,old,self->_types)) return;
+                NSString *target=resolve(path,old);
+                if (primary && ![primary isEqual:target]) return;
+                primary=target; change(picture,attr,relative);
+            } else if (htmlImage && [key isEqual:@"srcset"]) {
+                if (!coverCandidates(path,old,self->_types)) return;
+                // A new raster is one image, not N widths/densities. Keep the
+                // responsive element and media conditions; use one honest URL.
+                change(picture,attr,relative);
+            }
+        }
+        if (!primary || (!owned && !explicit && (![primary isEqual:self->_coverPath] || !self->_coverPath))) return;
+        if ([primary isEqual:image] && [self->_coverPath isEqual:image]) { updated=YES; return; }
+        for (NSValue *value in sources) {
+            xmlNodePtr source=value.pointerValue;
+            xmlAttrPtr srcset=xmlHasProp(source,BAD_CAST "srcset");
+            if (!srcset || !coverCandidates(path,get(source,@"srcset"),self->_types)) return;
+            change(source,srcset,relative);
+            xmlAttrPtr type=xmlHasProp(source,BAD_CAST "type");
+            if (type) change(source,type,media);
+        }
+        // Attribute-dependent author rules would change meaning if we rewrite
+        // these URLs; preserve the wrapper and explicitly warn instead.
+        FOR_TREE(n,root) if ([tag(n) isEqual:@"style"]) [styles addObject:contents(n)];
+        for (NSString *key in self->_types) {
+            [engine validateCancelled];
+            if (![self->_types[key] isEqual:@"text/css"]) continue;
+            NSString *style=[[NSString alloc] initWithData:self->_files[key] encoding:NSUTF8StringEncoding];
+            if (!style) return;
+            [styles addObject:style];
+        }
+        for (NSString *style in styles) {
+            [engine validateCancelled];
+            if (!FolioCSSAttributeRemapSafe(style,changes)) return;
+        }
+        for (NSArray *edit in edits) {
+            xmlNodePtr node=[edit[0] pointerValue]; xmlAttrPtr attr=[edit[1] pointerValue];
+            // Never reuse a possibly freed attribute after changing it.
+            NSString *value=edit[2];
+            check(xmlSetNsProp(node,attr->ns,attr->name,BAD_CAST value.UTF8String)!=NULL);
+        }
+        if (edits.count) files[path]=serialize(root);
+        updated=YES;
     });
+    return updated;
 }
 - (NSDictionary *)edited:(NSURL *)cover engine:(BookEngine *)engine {
     NSMutableDictionary *files = [_files mutableCopy];
@@ -1262,7 +1384,7 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
     NSString *ext = nil;
     NSData *source = nil;
     if (cover) {
-        source = bytes = FolioRasterFile(cover);
+        source = bytes = [engine dataForCover:cover];
         ext = validatedRaster(bytes);
         if (!ext) fail(FolioString(@"cover.corrupt"));
         bytes = smallerImage(bytes,&ext,YES);
@@ -1286,13 +1408,16 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
             }
         }
         NSMutableDictionary *pages = [NSMutableDictionary dictionary];
+        NSMutableArray *navigationPages=[NSMutableArray array];
         for (xmlNodePtr n=manifest->children; n; n=n->next) {
             if (![tag(n) isEqual:@"item"]) continue;
             NSMutableArray *props = [tokens(get(n,@"properties")) mutableCopy];
             BOOL wasMarked=[props containsObject:@"cover-image"], shouldMark=NO;
             NSString *path = resolve(self->_package,get(n,@"href"));
-            if ([get(n,@"media-type") isEqual:@"application/xhtml+xml"])
+            if ([get(n,@"media-type") isEqual:@"application/xhtml+xml"]) {
                 pages[get(n,@"id")] = path;
+                if ([props containsObject:@"nav"]) [navigationPages addObject:path];
+            }
             // Identify the exact imported illustration *before* resizing a
             // selected copy. The archive pipeline bounds the shared original.
             NSString *existingType=get(n,@"media-type");
@@ -1337,13 +1462,15 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
             set(legacy,@"content",uid);
         }
         xmlNodePtr guide = direct(root,@"guide");
-        NSMutableSet *wrappers = [NSMutableSet set];
+        NSMutableSet *wrappers = [NSMutableSet set], *explicitWrappers=[NSMutableSet set];
         for (xmlNodePtr n=guide ? guide->children : NULL, next; n; n=next) {
             next = n->next;
             if (![tag(n) isEqual:@"reference"] || ![get(n,@"type") isEqual:@"cover"]) continue;
             if (!cover) { xmlUnlinkNode(n); xmlFreeNode(n); continue; }
             NSString *path = resolve(self->_package,get(n,@"href"));
-            if ([pages.allValues containsObject:path]) [wrappers addObject:path];
+            if ([pages.allValues containsObject:path]) {
+                [wrappers addObject:path]; [explicitWrappers addObject:path];
+            }
             else if ([path isEqual:self->_coverPath]) set(n,@"href",filename);
             else fail(FolioString(@"epub.layout"));
         }
@@ -1352,12 +1479,43 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
         NSString *firstID = get(firstRef,@"idref"), *front = pages[firstID];
         NSString *ownedImage=[firstID isEqual:@"cover-page"] && front
             ? ownedCoverWrapper(self->_package,front,self->_files,self->_types) : nil;
+        // A cover landmark can name any XHTML manifest member; a semantic
+        // body/section on the first reading page is an independent designation.
+        if (cover) for (NSString *nav in navigationPages) {
+            readXMLChecked(self->_files[nav],@"html",^{ [engine validateCancelled]; },^(xmlNodePtr tree) {
+                FOR_TREE(n,tree) {
+                    if (![tag(n) isEqual:@"a"] || !coverSemantic(n,@"cover")) continue;
+                    BOOL landmark=NO;
+                    for (xmlNodePtr a=n->parent;a && a->type==XML_ELEMENT_NODE;a=a->parent)
+                        if ([tag(a) isEqual:@"nav"] && coverSemantic(a,@"landmarks")) { landmark=YES; break; }
+                    NSString *href=get(n,@"href");
+                    if (!landmark || !href.length || [href hasPrefix:@"//"] || [href containsString:@":"]) continue;
+                    NSString *path=resolve(nav,href);
+                    if ([pages.allValues containsObject:path] && ![navigationPages containsObject:path]) {
+                        [wrappers addObject:path]; [explicitWrappers addObject:path];
+                    }
+                }
+            });
+        }
+        if (cover && front && ![navigationPages containsObject:front]) {
+            readXMLChecked(self->_files[front],@"html",^{ [engine validateCancelled]; },^(xmlNodePtr tree) {
+                FOR_TREE(n,tree) if (oneOf(tag(n),@[@"body",@"section",@"div",@"article"]) && coverSemantic(n,@"cover")) {
+                    [wrappers addObject:front]; [explicitWrappers addObject:front]; break;
+                }
+            });
+        }
         if (cover && front && (ownedImage || (self->_coverPath &&
             ([@[@"cover",@"cover-page",@"coverpage"] containsObject:firstID.lowercaseString] ||
              [front.lastPathComponent.stringByDeletingPathExtension.lowercaseString isEqual:@"cover"]))))
             [wrappers addObject:front];
-        for (NSString *path in wrappers)
-            [self updateWrapper:path image:image owned:ownedImage && [path isEqual:front] files:files];
+        for (NSString *path in wrappers) {
+            if ([self updateWrapper:path image:image media:media owned:ownedImage && [path isEqual:front]
+                           explicit:[explicitWrappers containsObject:path] files:files engine:engine]) continue;
+            if ([image isEqual:self->_coverPath]) continue;
+            if (!engine.notes) engine.notes=[NSMutableOrderedSet orderedSet];
+            [engine note:FolioString(@"epub.coverWrapper")];
+            if (!engine.previewOnly) fprintf(stderr,"%s\n",FolioString(@"epub.coverWrapper").UTF8String);
+        }
         NSMutableDictionary *editedTypes=[self->_types mutableCopy];
         if (cover && image) editedTypes[image]=media;
         if (cover || self->_coverPath) for (xmlNodePtr n=manifest->children,next;n;n=next) {
@@ -1382,6 +1540,70 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
         fail(FolioString(@"epub.zip"));
     check(files.count <= 10000);
     return files;
+}
+- (NSDictionary *)reflowFiles:(NSDictionary *)files engine:(BookEngine *)engine compact:(BOOL)forceCompact
+                      retained:(BOOL *)retained uncertain:(BOOL *)uncertain {
+        NSMutableDictionary *result=[files mutableCopy];
+        BOOL cssExists=NO;
+        NSString *marker=reflowMarker(result,_package,&cssExists);
+        NSString *cssName=[marker stringByAppendingString:@".css"], *cssPath=resolve(_package,cssName);
+        __block BOOL usesCSS=NO, retainedLayout=NO, uncertainLayout=NO;
+        for (NSString *path in _readingOrder) @autoreleasepool {
+            [engine validateCancelled];
+            readXMLChecked(result[path],@"html",^{ [engine validateCancelled]; },^(xmlNodePtr root) {
+                // Keep the accepted inline geometry in ordinary chapters. For
+                // very dense chapters prefer the exact same linked class rules,
+                // rather than pushing a valid source past our own XML limit.
+                NSUInteger originalSize=[result[path] length];
+                NSUInteger room=originalSize<ReflowOutputBudget ? ReflowOutputBudget-originalSize : 0, candidates=0;
+                NSUInteger visits=0;
+                FOR_TREE(n,root) {
+                    if (!(++visits & 1023)) [engine validateCancelled];
+                    if (xmlStrEqual(n->name,BAD_CAST "p") || xmlStrEqual(n->name,BAD_CAST "br")) candidates++;
+                    if (candidates > room/224) break;
+                }
+                FolioProseLayout *layout=[[FolioProseLayout alloc] initWithRoot:root path:path
+                    resolve:^NSString *(NSString *base,NSString *href){
+                        if ([href hasPrefix:@"/"] || [NSURLComponents componentsWithString:href].scheme.length) return nil;
+                        NSString *file=resolve(base,href);
+                        return [self->_types[file] isEqual:@"text/css"] ? file : nil;
+                    } load:^NSString *(NSString *key){
+                        NSData *css=result[key];
+                        return css && css.length<=1024*1024 ? [[NSString alloc] initWithData:css encoding:NSUTF8StringEncoding] : nil;
+                    }];
+                if (layout.uncertain) { uncertainLayout=YES; return; }
+                BOOL compact=forceCompact || candidates > room/224, localCSS=NO;
+                if (compact && !direct(root,@"head")) retainedLayout=YES;
+                if (reflowChapter(root,marker,path,cssPath,compact,layout,&localCSS,&uncertainLayout)) {
+                    NSData *bytes=serialize(root);
+                    if (bytes.length > ReflowOutputBudget) {
+                        // Never split links/anchors, expand the parser cap, or
+                        // replace a valid original with an unreadable chapter.
+                        retainedLayout=YES;
+                        return;
+                    }
+                    result[path]=bytes;
+                }
+                if (localCSS) usesCSS=YES;
+            });
+        }
+        if (usesCSS && !cssExists) {
+            check(!result[cssPath] && result.count<10000);
+            result[cssPath]=reflowCSS(marker);
+            readXML(result[_package],@"package",^(xmlNodePtr root) {
+                xmlNodePtr manifest=direct(root,@"manifest");
+                check(manifest!=NULL);
+                xmlNodePtr item=xmlNewChild(manifest,manifest->ns,BAD_CAST "item",NULL);
+                check(item!=NULL);
+                set(item,@"id",marker);
+                set(item,@"href",cssName);
+                set(item,@"media-type",@"text/css");
+                result[self->_package]=serialize(root);
+            });
+        }
+        *retained=retainedLayout;
+        *uncertain=uncertainLayout;
+        return result;
 }
 - (BOOL)saveCopy:(NSURL *)url cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error {
     return [self saveCopy:url engine:[BookEngine new] cover:cover remove:remove error:error];
@@ -1437,64 +1659,31 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
             }
             result[self->_package]=serialize(root);
         });
+        if (changes[@"title"] && _metadata[@"title"]) {
+            for (NSString *path in _types) @autoreleasepool {
+                [engine validateCancelled];
+                if (![_types[path] isEqual:@"application/x-dtbncx+xml"]) continue;
+                readXMLChecked(result[path],@"ncx",^{ [engine validateCancelled]; },^(xmlNodePtr root) {
+                    xmlNodePtr title=direct(root,@"doctitle"), text=direct(title,@"text");
+                    if (!text || xmlFirstElementChild(text) || ![trim(contents(text)) isEqual:self->_metadata[@"title"]]) return;
+                    xmlNodeSetContent(text,NULL);
+                    check(xmlAddChild(text,xmlNewText(BAD_CAST [changes[@"title"] UTF8String]))!=NULL);
+                    result[path]=serialize(root);
+                });
+            }
+        }
         [log stage:FRender];
-        BOOL cssExists=NO;
-        NSString *marker=reflowMarker(result,_package,&cssExists);
-        NSString *cssName=[marker stringByAppendingString:@".css"], *cssPath=resolve(_package,cssName);
-        __block BOOL usesCSS=NO, retainedLayout=NO, uncertainLayout=NO;
-        for (NSString *path in _readingOrder) @autoreleasepool {
-            [engine validateCancelled];
-            readXMLChecked(result[path],@"html",^{ [engine validateCancelled]; },^(xmlNodePtr root) {
-                // Keep the accepted inline geometry in ordinary chapters. For
-                // very dense chapters prefer the exact same linked class rules,
-                // rather than pushing a valid source past our own XML limit.
-                NSUInteger originalSize=[result[path] length];
-                NSUInteger room=originalSize<ReflowOutputBudget ? ReflowOutputBudget-originalSize : 0, candidates=0;
-                NSUInteger visits=0;
-                FOR_TREE(n,root) {
-                    if (!(++visits & 1023)) [engine validateCancelled];
-                    if (xmlStrEqual(n->name,BAD_CAST "p") || xmlStrEqual(n->name,BAD_CAST "br")) candidates++;
-                    if (candidates > room/224) break;
-                }
-                FolioProseLayout *layout=[[FolioProseLayout alloc] initWithRoot:root path:path
-                    resolve:^NSString *(NSString *base,NSString *href){
-                        if ([href hasPrefix:@"/"] || [NSURLComponents componentsWithString:href].scheme.length) return nil;
-                        NSString *file=resolve(base,href);
-                        return [self->_types[file] isEqual:@"text/css"] ? file : nil;
-                    } load:^NSString *(NSString *key){
-                        NSData *css=result[key];
-                        return css && css.length<=1024*1024 ? [[NSString alloc] initWithData:css encoding:NSUTF8StringEncoding] : nil;
-                    }];
-                if (layout.uncertain) { uncertainLayout=YES; return; }
-                BOOL compact=candidates > room/224, localCSS=NO;
-                if (compact && !direct(root,@"head")) retainedLayout=YES;
-                if (reflowChapter(root,marker,path,cssPath,compact,layout,&localCSS)) {
-                    NSData *bytes=serialize(root);
-                    if (bytes.length > ReflowOutputBudget) {
-                        // Never split links/anchors, expand the parser cap, or
-                        // replace a valid original with an unreadable chapter.
-                        retainedLayout=YES;
-                        return;
-                    }
-                    result[path]=bytes;
-                }
-                if (localCSS) usesCSS=YES;
-            });
-        }
-        if (usesCSS && !cssExists) {
-            check(!result[cssPath] && result.count<10000);
-            result[cssPath]=reflowCSS(marker);
-            readXML(result[_package],@"package",^(xmlNodePtr root) {
-                xmlNodePtr manifest=direct(root,@"manifest");
-                check(manifest!=NULL);
-                xmlNodePtr item=xmlNewChild(manifest,manifest->ns,BAD_CAST "item",NULL);
-                check(item!=NULL);
-                set(item,@"id",marker);
-                set(item,@"href",cssName);
-                set(item,@"media-type",@"text/css");
-                result[self->_package]=serialize(root);
-            });
-        }
+        NSDictionary *beforeLayout=[result copy];
+        __block BOOL retainedLayout=NO, uncertainLayout=NO;
+        result=[[self reflowFiles:beforeLayout engine:engine compact:NO retained:&retainedLayout uncertain:&uncertainLayout] mutableCopy];
+        // Metadata and cover operations are mandatory in every candidate. A
+        // compact reflow is computed only if the ordinary result is too large.
+        NSDictionary *(^alternate)(BOOL)=nil;
+        __block BOOL compactRetained=NO, compactUncertain=NO;
+        if (![beforeLayout isEqualToDictionary:result]) alternate=^NSDictionary *(BOOL compact) {
+            if (!compact) return beforeLayout;
+            return [self reflowFiles:beforeLayout engine:engine compact:YES retained:&compactRetained uncertain:&compactUncertain];
+        };
         // The small-archive fast path must not discard chapter edits.
         NSData *original = [result isEqualToDictionary:_files] ? _original : nil;
         NSDictionary *baseline=_files;
@@ -1505,7 +1694,18 @@ static NSString *mappedPictureType(xmlNodePtr node, NSString *path, NSDictionary
         };
         [log stage:FPackage];
         [log stage:FZip];
-        [engine finishArchive:result original:original to:url exclusive:YES];
+        NSUInteger layoutChoice=[engine finishArchive:result original:original alternateLayout:alternate
+            originalBeforeLayout:[beforeLayout isEqualToDictionary:_files] ? _original : nil to:url exclusive:YES];
+        if (layoutChoice==1) {
+            retainedLayout=compactRetained;
+            uncertainLayout=compactUncertain;
+        }
+        if (layoutChoice==2) {
+            if (!engine.notes) engine.notes=[NSMutableOrderedSet orderedSet];
+            [engine note:FolioString(@"epub.layoutBudgetFallback")];
+            if (!engine.previewOnly) fprintf(stderr,"%s\n",FolioString(@"epub.layoutBudgetFallback").UTF8String);
+            retainedLayout=uncertainLayout=NO;
+        }
         if (uncertainLayout) {
             if (!engine.notes) engine.notes=[NSMutableOrderedSet orderedSet];
             [engine note:FolioString(@"epub.proseCSS")];

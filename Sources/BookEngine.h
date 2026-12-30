@@ -10,10 +10,21 @@ BOOL FolioSameFile(NSURL *source, NSURL *target);
 - (void)discardAfterCompletion;
 - (void)resetCancellationAfterCompletion;
 @end
+// Own the exact selected regular-file bytes; no file-backed mapping.
+@interface FolioHTMLSnapshot : NSObject
+@property(readonly, copy) NSURL *url;
+@property(readonly, copy) NSData *bytes, *digest;
+@end
+@interface FolioCoverSnapshot : NSObject
+@property(readonly, copy) NSURL *url;
+@property(readonly, copy) NSData *bytes;
++ (instancetype)capture:(NSURL *)url;
+@end
 @interface FolioExportOptions : NSObject
 @property(copy) NSDictionary<NSString *, NSString *> *metadata;
 @property BOOL network, allowPlaceholders;
 @property NSURL *replacementDirectory;
+@property FolioHTMLSnapshot *sourceSnapshot;
 + (instancetype)optionsFromDictionary:(NSDictionary *)values;
 @end
 @interface FolioPicture : NSObject
@@ -37,9 +48,13 @@ BOOL FolioSameFile(NSURL *source, NSURL *target);
 @end
 @interface BookEngine : NSObject
 @property(nonatomic, strong) FolioLog *journal;
+@property(nonatomic, strong) FolioCoverSnapshot *coverSnapshot;
+- (NSData *)dataForCover:(NSURL *)cover;
 @property BOOL previewOnly;
 @property(readonly) NSData *preparedArchive;
 + (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log;
++ (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op journal:(FolioLog *)log
+                       snapshot:(FolioHTMLSnapshot **)snapshot;
 @property(nonatomic, copy) BOOL (^reviewImages)(FolioImageReview *review);
 + (NSDictionary *)suggestMetadata:(NSURL *)u operation:(NSOperation *)op;
 @property(nonatomic, copy) void (^progress)(FolioProgress event);

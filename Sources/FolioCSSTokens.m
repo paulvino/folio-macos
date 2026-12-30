@@ -1,4 +1,5 @@
 #import "FolioCSSTokens.h"
+#import "FolioSrcset.h"
 
 @interface FolioCSSReference ()
 @property(copy, readwrite) NSString *value;
@@ -127,32 +128,49 @@ static NSUInteger endImport(NSString *s,NSUInteger i) {
     return i;
 }
 NSArray<FolioCSSReference *> *FolioCSSReferences(NSString *s) {
-    NSMutableArray *out=[NSMutableArray array];
+    NSMutableArray *out=[NSMutableArray array], *functions=[NSMutableArray array];
     NSUInteger i=0,decl=0;
+    BOOL optionStart=NO;
     while (i<s.length) {
         unichar c=ch(s,i);
         if (comment(s,i)) { i=endComment(s,i); continue; }
-        if (c=='"'||c=='\'') { quoted(s,&i,nil); continue; }
-        if (!(name(c)||escapeOK(s,i)||c=='@')) {
-            if (c=='{'||c=='}'||c==';') decl=i+1;
-            i++; continue;
-        }
+        if (ws(c)) { i++; continue; }
         NSUInteger start=i, arg=i;
         BOOL imp=c=='@';
-        if (imp) i++;
-        NSString *word=ident(s,&i);
-        NSString *value=nil;
-        if (imp) {
-            if ([word caseInsensitiveCompare:@"import"]!=NSOrderedSame) continue;
-            i=trivia(s,i); arg=i;
-            if (ch(s,i)=='"'||ch(s,i)=='\'') {
-                NSMutableString *q=[NSMutableString string];
-                if (quoted(s,&i,q)) value=q;
-            } else {
-                word=ident(s,&i);
-                if ([word caseInsensitiveCompare:@"url"]==NSOrderedSame&&ch(s,i)=='(') value=url(s,&i);
-            }
-        } else if ([word caseInsensitiveCompare:@"url"]==NSOrderedSame&&ch(s,i)=='(') value=url(s,&i);
+        NSString *word=nil,*value=nil;
+        BOOL imageSet=[@[@"image-set",@"-webkit-image-set"] containsObject:functions.lastObject ?: @""];
+        if (c=='"'||c=='\'') {
+            NSMutableString *q=(imageSet && optionStart) ? [NSMutableString string] : nil;
+            if (quoted(s,&i,q) && q) value=q;
+            optionStart=NO;
+        } else if (name(c)||escapeOK(s,i)||imp) {
+            if (imp) i++;
+            word=ident(s,&i);
+            if (imp) {
+                if ([word caseInsensitiveCompare:@"import"]!=NSOrderedSame) continue;
+                i=trivia(s,i); arg=i;
+                if (ch(s,i)=='"'||ch(s,i)=='\'') {
+                    NSMutableString *q=[NSMutableString string];
+                    if (quoted(s,&i,q)) value=q;
+                } else {
+                    word=ident(s,&i);
+                    if ([word caseInsensitiveCompare:@"url"]==NSOrderedSame&&ch(s,i)=='(') value=url(s,&i);
+                }
+            } else if ([word caseInsensitiveCompare:@"url"]==NSOrderedSame&&ch(s,i)=='(') {
+                value=url(s,&i);
+                optionStart=NO;
+            } else if (ch(s,i)=='(') {
+                [functions addObject:word.lowercaseString];
+                i++;
+                optionStart=[@[@"image-set",@"-webkit-image-set"] containsObject:word.lowercaseString];
+            } else optionStart=NO;
+        } else {
+            if (c=='(') { [functions addObject:@""]; optionStart=NO; }
+            else if (c==')') { if (functions.count) [functions removeLastObject]; optionStart=NO; }
+            else if (c==',') optionStart=imageSet;
+            else { if ((c=='{'||c=='}'||c==';')&&!functions.count) decl=i+1; optionStart=NO; }
+            i++; continue;
+        }
         if (!value) continue;
         FolioCSSReference *ref=[FolioCSSReference new];
         ref.value=value; ref.isImport=imp; ref.declarationStart=decl;
@@ -160,6 +178,44 @@ NSArray<FolioCSSReference *> *FolioCSSReferences(NSString *s) {
         if (imp) { i=endImport(s,i); decl=i; }
         ref.statementRange=NSMakeRange(start,i-start);
         [out addObject:ref];
+    }
+    return out;
+}
+
+@interface FolioSrcsetCandidate ()
+@property(copy, readwrite) NSString *url, *descriptor;
+@property(readwrite) NSRange urlRange;
+@end
+@implementation FolioSrcsetCandidate
+@end
+NSArray<FolioSrcsetCandidate *> *FolioSrcsetCandidates(NSString *s) {
+    NSMutableArray *out=[NSMutableArray array];
+    for (NSUInteger i=0;i<s.length;) {
+        while (i<s.length && (ws(ch(s,i))||ch(s,i)==',')) i++;
+        NSUInteger start=i;
+        while (i<s.length && !ws(ch(s,i))) i++;
+        NSUInteger end=i;
+        while (end>start && ch(s,end-1)==',') end--;
+        if (end==start) continue;
+        FolioSrcsetCandidate *candidate=[FolioSrcsetCandidate new];
+        candidate.urlRange=NSMakeRange(start,end-start);
+        candidate.url=[s substringWithRange:candidate.urlRange];
+        candidate.descriptor=@"";
+        if (end==i) {
+            while (i<s.length && ws(ch(s,i))) i++;
+            NSUInteger descriptorStart=i, depth=0;
+            while (i<s.length) {
+                unichar c=ch(s,i);
+                if (c=='(') depth++;
+                else if (c==')'&&depth) depth--;
+                else if (c==','&&!depth) break;
+                i++;
+            }
+            candidate.descriptor=[[s substringWithRange:NSMakeRange(descriptorStart,i-descriptorStart)]
+                stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n\r\f"]];
+            if (i<s.length) i++;
+        }
+        [out addObject:candidate];
     }
     return out;
 }
@@ -343,7 +399,7 @@ NSString *FolioCSSRewriteIDSelectors(NSString *s,NSDictionary *canonical,NSDicti
 // No CSS evaluator: test each changed source/output attribute pair using the
 // lexical selector operators. Namespace-qualified constraints are considered
 // conservatively even when their exact namespace cannot be inferred here.
-BOOL FolioCSSAttributeRemapSafe(NSString *s, NSDictionary<NSString *,NSSet<NSArray<NSString *> *> *> *changes) {
+BOOL FolioCSSAttributeRemapSafe(NSString *s, NSDictionary<NSString *,NSSet<NSArray *> *> *changes) {
     if (!changes.count) return YES;
     for (NSUInteger i=0;i<s.length;) {
         unichar c=ch(s,i);
@@ -364,10 +420,14 @@ BOOL FolioCSSAttributeRemapSafe(NSString *s, NSDictionary<NSString *,NSSet<NSArr
         if (ch(s,j)=='*' && !attr.length) j++;
         if (ch(s,j)=='|' && ch(s,j+1)!='=') { j++; attr=ident(s,&j); }
         attr=attr.lowercaseString;
-        NSSet<NSArray<NSString *> *> *pairs=changes[attr];
+        NSSet<NSArray *> *pairs=changes[attr];
         if (!pairs.count) continue;
         j=trivia(s,j);
-        if (j==end) continue; // presence-only selector stays true
+        if (j==end) {
+            for (NSArray *pair in pairs)
+                if ((pair[0]==NSNull.null)!=(pair[1]==NSNull.null)) return NO;
+            continue;
+        }
         NSUInteger opStart=j;
         if (ch(s,j)=='^'||ch(s,j)=='$'||ch(s,j)=='*'||ch(s,j)=='|'||ch(s,j)=='~') j++;
         if (ch(s,j++)!='=' || j>end) return NO;
@@ -386,10 +446,27 @@ BOOL FolioCSSAttributeRemapSafe(NSString *s, NSDictionary<NSString *,NSSet<NSArr
         // HTML type is normally an ASCII-insensitive token; also check that
         // interpretation when the author did not explicitly require case.
         BOOL either=[attr isEqual:@"type"] && !flag.length;
-        for (NSArray<NSString *> *pair in pairs) {
-            if (idMatches(pair[0],op,value,fold)!=idMatches(pair[1],op,value,fold)) return NO;
-            if (either && idMatches(pair[0],op,value,YES)!=idMatches(pair[1],op,value,YES)) return NO;
+        for (NSArray *pair in pairs) {
+            BOOL left=pair[0]!=NSNull.null, right=pair[1]!=NSNull.null;
+            if ((left && idMatches(pair[0],op,value,fold))!=(right && idMatches(pair[1],op,value,fold))) return NO;
+            if (either && (left && idMatches(pair[0],op,value,YES))!=(right && idMatches(pair[1],op,value,YES))) return NO;
         }
     }
     return YES;
+}
+
+BOOL FolioCSSMentionsClass(NSString *s, NSString *marker) {
+    // Includes escaped class names, and treats literal mentions conservatively.
+    if ([s containsString:marker]) return YES;
+    for (NSUInteger i=0;i<s.length;) {
+        unichar c=ch(s,i);
+        if (comment(s,i)) { i=endComment(s,i); continue; }
+        if (c=='"'||c=='\'') { quoted(s,&i,nil); continue; }
+        if (escapeOK(s,i)) { i=escape(s,i,nil); continue; }
+        if (c=='.') {
+            i++;
+            if ([ident(s,&i) isEqual:marker]) return YES;
+        } else i++;
+    }
+    return NO;
 }

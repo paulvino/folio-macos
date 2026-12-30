@@ -12,6 +12,11 @@
 + (NSDictionary *)mergeDuplicates:(NSDictionary *)files types:(NSDictionary *)types;
 + (NSDictionary *)remapRasters:(NSDictionary *)files types:(NSDictionary *)types
                        paths:(NSDictionary<NSString *,NSString *> *)paths media:(NSDictionary<NSString *,NSString *> *)media;
+// New resource paths and manifest types are returned together after a single
+// validated rewrite. Both callers and the remapper share cancellation checks.
++ (NSDictionary *)remapRasters:(NSDictionary *)files types:(NSDictionary *)types
+                       paths:(NSDictionary<NSString *,NSString *> *)paths media:(NSDictionary<NSString *,NSString *> *)media
+                  checkpoint:(void (^)(void))checkpoint resultTypes:(NSDictionary **)resultTypes;
 + (NSDictionary *)inspectFiles:(NSDictionary *)files;
 + (NSDictionary *)inspectFiles:(NSDictionary *)files checkpoint:(void (^)(void))checkpoint;
 + (NSDictionary *)mergeDuplicates:(NSDictionary *)files types:(NSDictionary *)types

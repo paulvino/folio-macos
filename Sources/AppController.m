@@ -126,6 +126,8 @@ static void paint(NSView *v, NSColor *c, CGFloat radius) {
 @property(strong) NSWindow *win;
 @property(strong) NSImageView *coverPreview;
 @property(strong) NSURL *input, *cover, *last;
+@property FolioHTMLSnapshot *sourceSnapshot;
+@property FolioCoverSnapshot *coverSnapshot;
 @property(strong) NSTextField *path, *coverLabel, *status;
 @property(strong) NSDictionary<NSString *, NSTextField *> *fields;
 @property(strong) NSButton *convert, *choose, *selectCover, *reveal, *advanced;
@@ -899,6 +901,7 @@ static NSScrollView *reportView(NSString *value) {
     FolioExportOptions *options = [FolioExportOptions new];
     options.network = !self.epubInput && self.network.state == NSControlStateValueOn;
     options.replacementDirectory = self.replacementDir;
+    options.sourceSnapshot = self.sourceSnapshot;
     [self.metadataQueue addOperationWithBlock:^{
         BookEngine *engine = [BookEngine new];
         engine.imageJob = job;
@@ -961,6 +964,7 @@ static NSScrollView *reportView(NSString *value) {
 - (void)configureInput:(BOOL)epub {
     self.epubInput = epub;
     self.publication = nil;
+    self.sourceSnapshot = nil;
     self.originalThumbnail = nil;
     self.network.hidden = self.replacementButton.hidden = epub;
     self.noCover.hidden = !epub;
@@ -979,6 +983,7 @@ static NSScrollView *reportView(NSString *value) {
     [self cancelCoverSelection];
     self.coverOwner = nil;
     self.cover = nil;
+    self.coverSnapshot = nil;
     self.coverLabel.toolTip = nil;
     self.removeCover = YES;
     [self showOriginalCover];
@@ -1069,17 +1074,18 @@ static NSScrollView *reportView(NSString *value) {
     __weak NSBlockOperation *weakOp = op;
     [op addExecutionBlock:^{
         FolioLog *log = [FolioLog new];
-        NSDictionary *m = [BookEngine suggestMetadata:u operation:weakOp journal:log];
+        FolioHTMLSnapshot *snapshot=nil;
+        NSDictionary *m = [BookEngine suggestMetadata:u operation:weakOp journal:log snapshot:&snapshot];
         if (weakOp.cancelled)
             return;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.loadSeq != seq || ![self.input isEqual:u])
                 return;
-            if (m[@"_ao3Error"]) {
+            if (m[@"_ao3Error"] || !snapshot) {
                 NSControlStateValue network = self.network.state;
                 [self resetInput:nil];
                 self.network.state = network;
-                [self alert:FolioString(@"input.ao3") text:m[@"_ao3Error"] operation:log.identifier];
+                [self alert:FolioString(@"input.ao3") text:m[@"_ao3Error"] ?: FolioString(@"html.read") operation:log.identifier];
                 return;
             }
             for (NSString *k in self.fields) {
@@ -1087,6 +1093,9 @@ static NSScrollView *reportView(NSString *value) {
                 if ([m[k] length])
                     self.fields[k].stringValue = m[k];
             }
+            self.sourceSnapshot = snapshot;
+            self.sourceBytes = snapshot.bytes.length;
+            [self refreshBookCard];
             self.metadataReady = YES;
             [self scanPictures:nil];
         });
@@ -1230,8 +1239,11 @@ static NSScrollView *reportView(NSString *value) {
         [self alert:FolioString(@"cover.unsupported") text:FolioString(@"cover.types") operation:log.identifier];
         return NO;
     }
-    FolioPicture *picture = galleryPicture ?: [FolioPicture new];
-    if (!galleryPicture) picture.url = u;
+    // Never mutate a gallery item being decoded by a different queue.
+    FolioPicture *picture = [FolioPicture new];
+    picture.url = u;
+    picture.width = galleryPicture.width;
+    picture.height = galleryPicture.height;
     // The Publication owns its gallery files, whereas the HTML job owns
     // other gallery originals. The operation retains both while reading.
     Publication *bookLease = galleryPicture ? self.publication : nil;
@@ -1249,7 +1261,9 @@ static NSScrollView *reportView(NSString *value) {
     __weak Controller *weakSelf=self;
     [op addExecutionBlock:^{
         if (weakOp.cancelled) return;
-        NSImage *preview = [picture thumbnail];
+        FolioCoverSnapshot *snapshot=[FolioCoverSnapshot capture:u];
+        picture.snapshotBytes=snapshot.bytes;
+        NSImage *preview = snapshot ? [picture thumbnail] : nil;
         if (weakOp.cancelled) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             Controller *self=weakSelf;
@@ -1272,6 +1286,7 @@ static NSScrollView *reportView(NSString *value) {
             self.coverPreview.image = preview;
             self.coverOwner = owner;
             self.cover = u;
+            self.coverSnapshot = snapshot;
             if (galleryPicture) {
                 self.selectedSize=NSMakeSize(picture.width,picture.height);
                 self.coverLabel.stringValue=[NSString stringWithFormat:FolioString(@"cover.dimensions"),
@@ -1293,6 +1308,7 @@ static NSScrollView *reportView(NSString *value) {
     self.coverPreview.image = nil;
     self.coverOwner = nil;
     self.cover = nil;
+    self.coverSnapshot = nil;
     self.coverLabel.toolTip = nil;
     self.coverLabel.stringValue = FolioString(@"cover.auto");
     if (self.epubInput) [self showOriginalCover];
@@ -1395,6 +1411,7 @@ static NSScrollView *reportView(NSString *value) {
               job:(FolioImageJob *)job {
     self.cancelExport.title = FolioString(@"action.cancel");
     Publication *publication = self.publication;
+    FolioCoverSnapshot *coverSnapshot = self.coverSnapshot;
     BOOL remove = self.removeCover;
     NSUInteger round = ++self.exportSeq;
     [self showStatus:@"status.build"];
@@ -1408,6 +1425,7 @@ static NSScrollView *reportView(NSString *value) {
         NSArray *notes = nil;
         BookEngine *engine = [BookEngine new];
         engine.imageJob = job;
+        engine.coverSnapshot = coverSnapshot;
         engine.progress = ^(FolioProgress event) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.busy && self.exportSeq == round && !job.cancelled)
@@ -1521,6 +1539,7 @@ static NSScrollView *reportView(NSString *value) {
     options.allowPlaceholders = YES;
     options.replacementDirectory = self.replacementDir;
     options.metadata = m;
+    options.sourceSnapshot = self.sourceSnapshot;
     return options;
 }
 - (BOOL)panel:(id)sender validateURL:(NSURL *)url error:(NSError **)error {

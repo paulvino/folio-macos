@@ -21,7 +21,7 @@
         NSString *ext = cover.pathExtension.lowercaseString;
         if (![@[ @"jpg", @"jpeg", @"png", @"avif", @"gif", @"webp" ] containsObject:ext])
             fail(FolioString(@"cover.format"));
-        NSData *d = [NSData dataWithContentsOfURL:cover options:NSDataReadingMappedIfSafe error:NULL];
+        NSData *d = [self dataForCover:cover];
         if (!d.length || d.length > 30 * 1024 * 1024)
             fail(FolioString(@"cover.read"));
         if (!renderableRaster(d, ext))
@@ -127,7 +127,7 @@
         child(self.epub, @"toc.ncx"));
     writeText(baseStyle, child(self.epub, @"folio-base.css"));
     self.media[@"folio-base.css"] = @"text/css";
-    if (self.referenceTypography) {
+    if (self.referenceTypography && !self.media[@"folio-reading.css"]) {
         writeText(readingStyle, child(self.epub, @"folio-reading.css"));
         self.media[@"folio-reading.css"] = @"text/css";
     }

@@ -129,13 +129,13 @@ class Books(unittest.TestCase):
         assert ''.join(ps['long'].itertext())==long+'Departure.'
         for uid in ('long','next','last'):
             assert 'folio-prose' in ps[uid].get('class','').split()
-            assert 'text-indent:1em!important;margin:0!important' in ps[uid].get('style','')
+            assert 'text-indent:1em!important;margin-top:0!important;margin-bottom:0!important' in ps[uid].get('style','')
         assert len(doc.findall('.//'+H+'p'))==6
         for uid in ('pause','verse','quote'):
             assert 'folio-prose' not in ps[uid].get('class','').split()
         assert ps['pause'].text=='~' and ps['verse'].find(H+'br') is not None
         assert any(n.get('href')=='folio-reading.css' for n in doc.findall('.//'+H+'link'))
-        assert b'p.folio-prose { text-indent: 1em; margin: 0;' in files['EPUB/folio-reading.css']
+        assert b'p.folio-prose { text-indent: 1em; margin-top: 0; margin-bottom: 0;' in files['EPUB/folio-reading.css']
         source=self.o.read_bytes()
         dest=self.p/'optimized.epub'; again=self.p/'repeat.epub'
         subprocess.run([APP,'--epub',self.o,dest],check=True)
@@ -326,7 +326,7 @@ class Books(unittest.TestCase):
         root=ET.fromstring(d['EPUB/chapter-0001.xhtml'])
         ps=list(root.iter(H+'p'))
         self.assertEqual(len(ps),17)
-        self.assertIn('text-indent:1em!important;margin:0!important',ps[1].get('style'))
+        self.assertIn('text-indent:1em!important;margin-top:0!important;margin-bottom:0!important',ps[1].get('style'))
         self.assertEqual([i for i,p in enumerate(ps) if 'folio-prose' in p.get('class','').split()],[0,1,2,3,14,16])
         self.assertEqual(len(list(root.iter(H+'br'))),2)
         self.assertEqual([a.get('href').split('#')[-1] for a in root.iter(H+'a')],['map'])
@@ -347,7 +347,7 @@ class Books(unittest.TestCase):
         paragraphs = block.findall(H + 'p')
         self.assertEqual(len(paragraphs), 7)  # five prose, one pause, one verse
         for index in (0, 1, 2, 3, 5):
-            self.assertIn('text-indent:1em!important;margin:0!important', paragraphs[index].get('style', ''))
+            self.assertIn('text-indent:1em!important;margin-top:0!important;margin-bottom:0!important', paragraphs[index].get('style', ''))
         self.assertFalse(''.join(paragraphs[4].itertext()).strip())
         self.assertEqual(paragraphs[6].get('class'), 'verse')
         self.assertIsNotNone(paragraphs[6].find(H + 'br'))
@@ -389,7 +389,7 @@ class Books(unittest.TestCase):
     def test_reading_typography_has_no_opt_out(self):
         self.html('<p><strong>Текст</strong></p><blockquote class="userstuff">Примечание</blockquote>','<style>#chapters,.userstuff{font-family:"Nimbus Roman No9 L","Times New Roman",serif;padding:1em}</style>')
         self.runapp();d,op,nav=self.read();css=d["EPUB/folio-reading.css"]
-        for rule in (b'text-indent: 1em', b'margin: 0 !important', b'font-family: inherit', b'page-break-after: avoid', b'white-space: pre-wrap'):
+        for rule in (b'text-indent: 1em', b'margin-top: 0 !important', b'margin-bottom: 0 !important', b'font-family: inherit', b'page-break-after: avoid', b'white-space: pre-wrap'):
             self.assertIn(rule, css)
         self.assertNotIn(b'url(', css)
         self.assertIn(b'max-width: 100%', d['EPUB/folio-base.css'])

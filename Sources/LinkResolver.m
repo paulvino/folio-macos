@@ -64,6 +64,13 @@
             [self note:FolioString(@"link.removed")];
             return @"";
         }
+        // This is a genuine external URL, not a local fragment. A link to
+        // comments or another web-only section must survive when there is no
+        // unique retained target in the ebook.
+        NSString *owner=self.owner[h];
+        NSString *output=owner ? self.outputIDs[owner][h] ?: h : nil;
+        if (!owner || [self.ambiguous containsObject:h] || ![self.renderedIds[owner] containsObject:output])
+            return [r hasPrefix:@"//"] ? [@"https:" stringByAppendingString:r] : r;
         path = @"";
     }
     NSString *localPath = [path componentsSeparatedByString:@"?"].firstObject;

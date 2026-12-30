@@ -23,6 +23,20 @@ make(Path('build/limit.epub'), {'inline.png':image, 'duplicate.png':image},
 b.doCleanups()
 PY
 python3 Tests/ui_fixture.py 'build/The Blue Atlas.epub'
+# Exactly at the shipping limit, ordinary paragraph styling would make this
+# book too large. No cover/metadata edits, no images or dedup candidates.
+python3 - <<'PYFIX'
+import sys
+sys.path.insert(0,"Tests")
+from pathlib import Path
+from test_budget import make
+from test_audit28_epub_budget import files,pack
+src=Path("build/audit28-layout-budget.epub")
+make(src,{})
+data=files(src)
+data["text.xhtml"]=data["text.xhtml"].replace(b"</body>",b"<p>First line.</p><p>Second line.</p></body>")
+pack(src,data,exact=24000000)
+PYFIX
 app="$CFFIXED_USER_HOME/Folio.app"
 ditto dist/Folio.app "$app"
 cp build/UITest "$app/Contents/MacOS/Folio"

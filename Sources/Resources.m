@@ -71,9 +71,7 @@ static void unavailable(NSString *reason) {
                     NSURL *replacement = child(self.replacementDir, name).URLByResolvingSymlinksInPath;
                     if (![replacement.URLByDeletingLastPathComponent.path isEqual:self.replacementDir.path])
                         continue;
-                    NSData *file = [NSData dataWithContentsOfURL:replacement
-                                                         options:NSDataReadingMappedIfSafe
-                                                           error:NULL];
+                    NSData *file = FolioCaptureFile(replacement,30*1024*1024,nil);
                     NSString *kind = validatedRaster(file);
                     if ([@[ @"jpg", @"png" ] containsObject:kind ?: @""]) {
                         if (self.dry) {
@@ -156,15 +154,27 @@ static void unavailable(NSString *reason) {
         // A missing local first choice must let the following declared cover be
         // fetched in the planning pass, not discovered for the first time at render.
         if (self.readingCoverReference && !remote) {
-            if (!d && u) d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+            if (!d && u) {
+                unsigned long long bytes=[[NSFileManager.defaultManager attributesOfItemAtPath:u.path error:NULL] fileSize];
+                if (bytes > FolioResourceLimit || self.total > FolioResourceLimit-bytes)
+                    fail(FolioString(@"resource.limit"));
+                d = FolioCaptureFile(u,FolioResourceLimit-self.total,nil);
+            }
             if (self.total > FolioResourceLimit || d.length > FolioResourceLimit - self.total)
                 fail(FolioString(@"resource.limit"));
             if (!d.length || !renderableRaster(d,ext))
                 unavailable(fmt(FolioString(@"resource.corrupt"), u.lastPathComponent ?: FolioString(@"resource.image")));
         }
         if (self.pictures && !remote && [mime hasPrefix:@"image/"] && ![ext isEqual:@"svg"]) {
-            if (!d && u)
-                d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+            if (!d && u) {
+                unsigned long long bytes=[[NSFileManager.defaultManager attributesOfItemAtPath:u.path error:NULL] fileSize];
+                if (bytes > FolioResourceLimit || self.total > FolioResourceLimit-bytes)
+                    fail(FolioString(@"resource.limit"));
+                // Oversized gallery candidates were never selectable. Account
+                // for their source bytes without allocating an unusable image.
+                if (bytes>30*1024*1024) self.total+=bytes;
+                else d=FolioCaptureFile(u,30*1024*1024,nil);
+            }
             self.total += d.length;
             if (self.total > FolioResourceLimit)
                 fail(FolioString(@"resource.limit"));

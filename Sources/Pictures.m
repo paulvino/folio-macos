@@ -2,7 +2,7 @@
 
 @implementation FolioPicture
 - (CGImageRef)scaled:(NSUInteger)size CF_RETURNS_RETAINED {
-    NSData *bytes = FolioRasterFile(self.url);
+    NSData *bytes = self.snapshotBytes ?: FolioRasterFile(self.url);
     if (!validatedRaster(bytes)) return NULL;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL);
     if (!src)
@@ -59,7 +59,11 @@
     [self ensureImageCache];
     picture.url = child(self.imageJob.cacheRoot, [NSString stringWithFormat:@"image-%05lu.%@",
                                                    (unsigned long)self.pictures.count + 1, ext]);
-    if ((!file || ![NSFileManager.defaultManager linkItemAtURL:file toURL:picture.url error:NULL]) &&
+    // Only the already captured/downloaded private cache file can be
+    // hardlinked. External local image data gets a separate private copy,
+    // preserving the gallery even if the user's file changes.
+    BOOL privateFile=file && [file.URLByDeletingLastPathComponent.path isEqual:self.imageJob.cacheRoot.path];
+    if ((!privateFile || ![NSFileManager.defaultManager linkItemAtURL:file toURL:picture.url error:NULL]) &&
         ![data writeToURL:picture.url options:NSDataWritingAtomic error:NULL])
         return;
     [self.pictureHashes addObject:digest];

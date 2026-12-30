@@ -18,4 +18,7 @@ NSString *FolioCSSRewriteIDSelectors(NSString *text, NSDictionary<NSString *,NSS
 
 // Refuse a format-changing remap only when actual changed attribute values
 // could change an authored selector's match. Comments and strings are opaque.
-BOOL FolioCSSAttributeRemapSafe(NSString *text, NSDictionary<NSString *, NSSet<NSArray<NSString *> *> *> *changes);
+BOOL FolioCSSAttributeRemapSafe(NSString *text, NSDictionary<NSString *, NSSet<NSArray *> *> *changes);
+
+// Detect an authored marker even when escaped.
+BOOL FolioCSSMentionsClass(NSString *text, NSString *marker);

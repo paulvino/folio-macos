@@ -45,6 +45,7 @@ BOOL extBook(NSURL *u);
 NSDictionary *mimes(void);
 NSString *fmt(NSString *s, NSString *a);
 xmlDocPtr parseHTML(NSData *d, NSURL *u);
+NSData *FolioCaptureFile(NSURL *url, NSUInteger limit, NSOperation *operation);
 NSDictionary *metaFrom(xmlDocPtr d);
 
 NSData *smallerImage(NSData *d, NSString **extension, BOOL cover);
@@ -58,6 +59,9 @@ static const NSUInteger FolioDownloadLimit = 20 * 1024 * 1024;
 NSData *fetchImage(NSURL *u, NSString **format, NSInteger *http, NSString **why, BOOL *blocked,
                    BOOL *transient, NSTimeInterval *retryAfter, FolioWave *wave);
 #import "OneDriveImageLoader.h"
+@interface FolioPicture ()
+@property(copy) NSData *snapshotBytes;
+@end
 @interface BookEngine ()
 @property(readwrite) NSData *preparedArchive;
 @property NSMutableDictionary *rasterSources;

@@ -117,7 +117,15 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
 
 - (void)finishArchive:(NSDictionary *)input original:(NSData *)original to:(NSURL *)url
              exclusive:(BOOL)exclusive {
+    [self finishArchive:input original:original alternateLayout:nil originalBeforeLayout:nil to:url exclusive:exclusive];
+}
+// Returns 0 (normal), 1 (compact typography), or 2 (source typography).
+// Every candidate is evaluated using the same raster limits and budget clock.
+- (NSUInteger)finishArchive:(NSDictionary *)input original:(NSData *)original
+          alternateLayout:(NSDictionary *(^)(BOOL compact))alternateLayout
+          originalBeforeLayout:(NSData *)originalBeforeLayout to:(NSURL *)url exclusive:(BOOL)exclusive {
     self.preparedArchive = nil;
+    NSUInteger layoutChoice=0;
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 120;
     clock_t start = clock();
     __block NSUInteger best = original.length;
@@ -138,6 +146,9 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
     else if (self.progress) self.progress((FolioProgress){ .stage = FolioZip });
     checkpoint();
     NSDictionary *types = [Publication inspectFiles:input checkpoint:checkpoint];
+    // Safe reuse only for the exact same immutable byte map, never for a
+    // merely similar publication or a map with a changed OPF or resource.
+    NSDictionary *initialTypes=types;
     NSMutableDictionary *files = [input mutableCopy];
     NSMutableDictionary *edges = [NSMutableDictionary dictionary];
     NSMutableDictionary *paths=[NSMutableDictionary dictionary], *newMedia=[NSMutableDictionary dictionary];
@@ -191,11 +202,17 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
         if (still && [@[@"image/jpeg",@"image/png"] containsObject:mime] && edge >= 640 &&
             [files[path] length] >= 98304) edges[paths[path] ?: path] = @(edge);
     }
+    NSDictionary *scaledImages=nil;
+    if (alternateLayout && changed) {
+        NSMutableDictionary *scaled=[NSMutableDictionary dictionary];
+        for (NSString *path in types) if (files[path]!=input[path]) scaled[path]=files[path];
+        scaledImages=scaled;
+    }
     if (paths.count) {
         checkpoint();
-        files=[[Publication remapRasters:files types:types paths:paths media:newMedia] mutableCopy];
+        files=[[Publication remapRasters:files types:types paths:paths media:newMedia
+                             checkpoint:checkpoint resultTypes:&types] mutableCopy];
         checkpoint();
-        types=[Publication inspectFiles:files checkpoint:checkpoint];
     }
     // Metadata belongs to the same candidate as the compressed archive.
     // A real content change can add a few bytes to the OPF; stamp it before
@@ -229,6 +246,41 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
                 best=packed.length;
                 report();
             }
+        }
+    }
+    // Before sacrificing image quality, try the same mandatory edits with
+    // more compact typography, then with the original paragraph layout. The
+    // alternatives share the already resized rasters and never undo a cover
+    // edit or a metadata change. Avoid reopening or mutating the source file.
+    if (best>EPUBBudget && alternateLayout) for (NSUInteger choice=1;choice<=2 && best>EPUBBudget;choice++) @autoreleasepool {
+        checkpoint();
+        NSDictionary *base=alternateLayout(choice==1);
+        NSMutableDictionary *candidate=[base mutableCopy];
+        [candidate addEntriesFromDictionary:scaledImages ?: @{}];
+        NSDictionary *candidateTypes=[Publication inspectFiles:base checkpoint:checkpoint];
+        if (paths.count) {
+            candidate=[[Publication remapRasters:candidate types:candidateTypes paths:paths media:newMedia
+                                  checkpoint:checkpoint resultTypes:&candidateTypes] mutableCopy];
+        }
+        // Byte-identical to an already admissible source when no mandatory
+        // resize or user edits were needed. The final verifier still runs.
+        NSData *packed=choice==2 && !changed ? originalBeforeLayout : nil;
+        if (!packed || packed.length>EPUBBudget) {
+            candidate=ready(candidate);
+            NSData *trial=PackPublication(candidate,checkpoint);
+            if (!packed || trial.length<packed.length) packed=trial;
+            if (packed.length>EPUBBudget) {
+                NSDictionary *merged=[Publication mergeDuplicates:candidate types:candidateTypes checkpoint:checkpoint];
+                if (merged) {
+                    NSMutableDictionary *dedup=ready(merged);
+                    NSData *trial=PackPublication(dedup,checkpoint);
+                    if (trial.length<packed.length) { candidate=dedup; packed=trial; }
+                }
+            }
+        }
+        if (packed.length<best) {
+            files=candidate; types=candidateTypes; archive=packed; best=packed.length;
+            layoutChoice=choice; report();
         }
     }
     NSMutableDictionary *weights = [NSMutableDictionary dictionary];
@@ -280,15 +332,17 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
         if (getenv("FOLIO_TEST_INVALID_ZIP"))
             archive = [archive subdataWithRange:NSMakeRange(0,archive.length-1)];
 #endif
-        NSDictionary *verified = ReadPublicationZIPChecked(archive,checkpoint);
-        if (![verified isEqual:files]) fail(FolioString(@"archive.failed"));
-        NSDictionary *finalTypes = [Publication inspectFiles:verified checkpoint:checkpoint];
+        VerifyPublicationZIP(archive,files,checkpoint);
+        // ZIP verification proves every entry is byte-identical to files.
+        // The map was already inspected at the beginning if still unchanged.
+        NSDictionary *finalTypes=[files isEqualToDictionary:input] ? initialTypes :
+            [Publication inspectFiles:files checkpoint:checkpoint];
         for (NSString *path in finalTypes) @autoreleasepool {
             checkpoint();
             NSString *mime = finalTypes[path];
             if (![mime hasPrefix:@"image/"] || [mime isEqual:@"image/svg+xml"]) continue;
             BOOL still;
-            if (rasterEdge(verified[path],mime,&still) > FolioImageEdge)
+            if (rasterEdge(files[path],mime,&still) > FolioImageEdge)
                 fail(FolioString(@"image.bounds"));
         }
     }
@@ -299,5 +353,6 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
     NSError *error = nil;
     if (!self.previewOnly && ![self commitArchive:url exclusive:exclusive error:&error])
         fail([NSString stringWithFormat:FolioString(@"engine.save"), strerror((int)error.code)]);
+    return layoutChoice;
 }
 @end

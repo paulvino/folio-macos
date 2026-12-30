@@ -98,14 +98,35 @@ static BOOL hasAfterwordContent(xmlNodePtr after) {
             continue;
         if ([tag(d) isEqual:@"h2"] && hasClass(d, @"toc-heading"))
             continue;
-        if ([tag(d) isEqual:@"p"] && hasClass(d, @"message"))
-            continue;
-        if ([tag(d) isEqual:@"img"] || first(d->children, @"img") || trim(contents(d)).length)
-            return YES;
+        if (d->type==XML_ELEMENT_NODE)
+            FOR_TREE(n,d) {
+                if (oneOf(tag(n),@[@"img",@"svg",@"math",@"hr"])) return YES;
+            }
+        // The conventional AO3 footer is just the stock comment invitation.
+        // An arbitrary author's paragraph using the same class is not boilerplate.
+        if ([tag(d) isEqual:@"p"] && hasClass(d, @"message")) {
+            NSString *text=[trim(contents(d)) lowercaseString];
+            text=[text stringByReplacingOccurrencesOfString:@"\\s+" withString:@" " options:NSRegularExpressionSearch range:NSMakeRange(0,text.length)];
+            xmlNodePtr link=first(d->children,@"a");
+            NSURLComponents *comment=link ? [NSURLComponents componentsWithString:get(link,@"href")] : nil;
+            BOOL commentPage=[comment.path rangeOfString:@"^/works/[0-9]+/comments/new/?$" options:NSRegularExpressionSearch].location!=NSNotFound;
+            BOOL commentFragment=[comment.path rangeOfString:@"^/works/[0-9]+/?$" options:NSRegularExpressionSearch].location!=NSNotFound &&
+                                 [comment.fragment isEqual:@"comments"];
+            BOOL known=oneOf(comment.scheme.lowercaseString,@[@"http",@"https"]) && !comment.user && !comment.password && !comment.port &&
+                       oneOf(comment.host.lowercaseString,@[@"archiveofourown.org",@"www.archiveofourown.org",@"archiveofourown.gay"]) &&
+                       (commentPage || commentFragment);
+            if (known && oneOf(text,@[@"please drop by the archive and comment to let the creator know if you enjoyed their work!",
+                                       @"please drop by the archive and comment to let the author know if you enjoyed their work!"]))
+                continue;
+        }
+        if (trim(contents(d)).length) return YES;
     }
     return NO;
 }
 NSDictionary *planAO3(xmlDocPtr x, NSOperation *operation) {
+    return planAO3WithLanguage(x,operation,metaFrom(x)[@"language"]);
+}
+NSDictionary *planAO3WithLanguage(xmlDocPtr x, NSOperation *operation, NSString *language) {
     xmlNodePtr root = xmlDocGetRootElement(x), body = directTag(root, @"body", nil), pref = NULL, chap = NULL,
                after = NULL;
     if (!body)
@@ -132,7 +153,6 @@ NSDictionary *planAO3(xmlDocPtr x, NSOperation *operation) {
     NSMutableArray<FolioPart *> *parts = [NSMutableArray array];
     xmlNodePtr frontName = directTag(pref, @"h2", @"toc-heading");
     NSString *frontLabel = frontName ? trim(contents(frontName)) : @"";
-    NSString *language = metaFrom(x)[@"language"];
     [parts addObject:onePart(body, NULL, pref, NULL, @"front",
                              frontLabel.length ? frontLabel : FolioBookString(@"book.generated.preface",language), @"preface.xhtml")];
     NSMutableArray<NSValue *> *markers = [NSMutableArray array], *headings = [NSMutableArray array];
