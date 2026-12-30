@@ -14,7 +14,9 @@ static BOOL proseParagraph(xmlNodePtr p) {
     NSString *style = get(p, @"style").lowercaseString;
     for (NSString *property in @[@"center", @"right", @"white-space", @"break-", @"float", @"position"])
         if ([style containsString:property]) return NO;
+    xmlNodePtr trailing=FolioTrailingAppleBreak(p);
     for (xmlNodePtr c = nextElement(p, p); c; c = nextElement(c, p)) {
+        if (c==trailing || FolioTransparentPagebreak(c)) continue;
         if (!oneOf(tag(c), @[@"a", @"em", @"strong", @"i", @"b", @"u", @"s", @"span", @"small", @"sub", @"sup", @"q"]))
             return NO;
         if (get(c, @"role").length || get(c, @"epub:type").length) return NO;
@@ -83,6 +85,8 @@ static void compactProseBlock(xmlNodePtr block) {
             compactGaps(gaps);
         gap = nil;
         if (prose) {
+            xmlNodePtr trailing=FolioTrailingAppleBreak(n);
+            if (trailing) { xmlUnlinkNode(trailing); xmlFreeNode(trailing); }
             set(n, @"class", trim([get(n, @"class") stringByAppendingString:@" folio-prose"]));
             // Keep geometry on the paragraph if a reader rewrites ancestor IDs.
             set(n, @"style", [get(n, @"style") stringByAppendingString:

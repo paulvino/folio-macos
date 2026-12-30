@@ -8,6 +8,9 @@ static NSString *const baseStyle =
 static NSString *const readingStyle =
     @"body.folio-reading { padding: 0; margin: 0; }\n"
     @".folio-ao3 #chapters, .folio-ao3 .userstuff { padding: 0; margin: 1em 0; font-family: inherit; }\n"
+    // Keep an ordinary linked-class fallback when an importer changes
+    // ancestor IDs or discards inline/important declarations.
+    @"p.folio-prose { text-indent: 1em; margin: 0; padding-top: 0; padding-bottom: 0; }\n"
     @".folio-reading #chapters .userstuff p.folio-prose { text-indent: 1em !important; "
     @"margin: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; }\n"
     @".folio-reading img { height: auto; }\n"

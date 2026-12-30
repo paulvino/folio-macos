@@ -86,6 +86,68 @@ class Books(unittest.TestCase):
         self.assertIn(b'Unfinished chapter', files['EPUB/chapter-0001.xhtml'])
         self.assertNotIn('EPUB/chapter-0002.xhtml', files)
 
+    def test_inline_pagination_and_terminal_apple_space(self):
+        # HTML input may contain a source pagination anchor, unlike the new
+        # synthetic Folio page list appended during conversion.
+        self.html('<p id="a">The first traveller <em>arrived'
+                  '<span epub:type="pagebreak" role="doc-pagebreak" id="source-page" title="42"></span>'
+                  ' early.</em></p><p id="b">Another traveller followed.'
+                  '<span class="Apple-converted-space">&#160;<br></span></p>'
+                  '<p id="c">A planned break<span class="Apple-converted-space">&#160;<br></span> continues.</p>'
+                  '<p id="d">A note <span role="doc-noteref" id="note"></span> remains.</p>'
+                  '<p id="e">Visible <span role="doc-pagebreak" id="visible">42</span> label.</p>'
+                  '<p id="f" style="text-align:center">Centered marker '
+                  '<span role="doc-pagebreak" id="centerpage"></span>.</p>'
+                  '<p id="g">A linked break<span class="Apple-converted-space">&#160;<br id="branchor"></span></p>')
+        self.runapp()
+        with zipfile.ZipFile(self.o) as z:
+            doc=ET.fromstring(z.read('EPUB/chapter-0001.xhtml'))
+        ps={p.get('id'):p for p in doc.findall('.//'+H+'p')}
+        self.assertEqual([key for key,p in ps.items() if 'folio-prose' in p.get('class','').split()],['a','b'])
+        mark=ps['a'].find(".//*[@id='source-page']")
+        self.assertEqual(mark.get('{http://www.idpf.org/2007/ops}type'),'pagebreak')
+        self.assertEqual(mark.get('role'),'doc-pagebreak')
+        self.assertEqual(mark.get('title'),'42')
+        self.assertEqual(''.join(ps['a'].itertext()),'The first traveller arrived early.')
+        self.assertEqual(ps['b'].find(H+'span').text,'\xa0')
+        self.assertIsNone(ps['b'].find('.//'+H+'br'))
+        self.assertIsNotNone(ps['c'].find('.//'+H+'br'))
+        self.assertIsNotNone(ps['g'].find(".//*[@id='branchor']"))
+    def test_generated_pagination_keeps_prose_after_optimize(self):
+        long='The station was covered in mist at sunrise. ' * 135
+        self.html('<p id="long">'+long+'<em>Departure.</em></p><p>&#160;</p>'
+                  '<p id="next">The small train departed.</p><p>&#160;</p>'
+                  '<p id="last">The passengers waited.</p><p id="pause">~</p>'
+                  '<p id="verse" class="verse">One line<br>Another line</p>'
+                  '<blockquote><p id="quote">A separate quotation.</p></blockquote>')
+        self.runapp()
+        files,_,_=self.read()
+        key='EPUB/chapter-0001.xhtml'
+        doc=ET.fromstring(files[key])
+        ps={p.get('id'):p for p in doc.findall('.//'+H+'p')}
+        assert len(ps['long'].findall(".//*[@role='doc-pagebreak']"))>=2
+        assert ''.join(ps['long'].itertext())==long+'Departure.'
+        for uid in ('long','next','last'):
+            assert 'folio-prose' in ps[uid].get('class','').split()
+            assert 'text-indent:1em!important;margin:0!important' in ps[uid].get('style','')
+        assert len(doc.findall('.//'+H+'p'))==6
+        for uid in ('pause','verse','quote'):
+            assert 'folio-prose' not in ps[uid].get('class','').split()
+        assert ps['pause'].text=='~' and ps['verse'].find(H+'br') is not None
+        assert any(n.get('href')=='folio-reading.css' for n in doc.findall('.//'+H+'link'))
+        assert b'p.folio-prose { text-indent: 1em; margin: 0;' in files['EPUB/folio-reading.css']
+        source=self.o.read_bytes()
+        dest=self.p/'optimized.epub'; again=self.p/'repeat.epub'
+        subprocess.run([APP,'--epub',self.o,dest],check=True)
+        self.assertEqual(self.o.read_bytes(),source)
+        with zipfile.ZipFile(dest) as z:
+            optimized=ET.fromstring(z.read(key))
+            self.assertEqual(z.read('EPUB/nav.xhtml'),files['EPUB/nav.xhtml'])
+            self.assertEqual(z.read('EPUB/toc.ncx'),files['EPUB/toc.ncx'])
+            self.assertEqual(z.read('EPUB/folio-reading.css'),files['EPUB/folio-reading.css'])
+        self.assertEqual(ET.tostring(doc),ET.tostring(optimized))
+        subprocess.run([APP,'--epub',dest,again],check=True)
+        self.assertEqual(dest.read_bytes(),again.read_bytes())
     def test_pagination_fragmented_text(self):
         # Fill through page 513 (preface is 1, chapter heading is five characters).
         prefix='я'*(512*1850-len('Книга'))

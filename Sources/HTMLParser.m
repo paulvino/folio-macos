@@ -10,6 +10,48 @@ NSString *get(xmlNodePtr p, NSString *k) {
     xmlFree(v);
     return s;
 }
+// An empty inline page-list anchor is navigation, not a change of prose
+// role. Folio inserts these itself during HTML export. Only recognize an
+// actual pagination span; visible, styled or non-pagination semantics remain
+// intentionally outside of prose normalization.
+BOOL FolioTransparentPagebreak(xmlNodePtr node) {
+    if (![tag(node) isEqual:@"span"] || node->children || !trim(get(node,@"id")).length ||
+        (node->ns && !xmlStrEqual(node->ns->href,BAD_CAST XHTML.UTF8String))) return NO;
+    BOOL isHTML=node->doc && node->doc->type==XML_HTML_DOCUMENT_NODE;
+    BOOL pageType=NO, pageRole=NO;
+    for (xmlAttrPtr a=node->properties;a;a=a->next) {
+        NSString *name=S(a->name);
+        BOOL type=(a->ns && xmlStrEqual(a->ns->href,BAD_CAST OPS.UTF8String) && [name isEqual:@"type"]) ||
+                  (isHTML && !a->ns && [name isEqual:@"epub:type"]);
+        if (type) {
+            xmlChar *value=xmlNodeListGetString(node->doc,a->children,1);
+            pageType=[S(value) isEqual:@"pagebreak"];
+            xmlFree(value);
+            if (!pageType) return NO;
+        } else if (a->ns) return NO;
+        else if ([name isEqual:@"role"]) {
+            pageRole=[get(node,@"role") isEqual:@"doc-pagebreak"];
+            if (!pageRole) return NO;
+        } else if (![@[@"id",@"title",@"aria-label",@"aria-labelledby",@"aria-describedby",@"aria-hidden"] containsObject:name])
+            return NO;
+    }
+    return pageType || pageRole;
+}
+// Some browser exports put a stray terminal break inside an Apple space
+// wrapper. Keep the NBSP and wrapper, and remove only this exact empty BR in
+// an ordinary paragraph. Interior breaks and all other wrappers are data.
+xmlNodePtr FolioTrailingAppleBreak(xmlNodePtr paragraph) {
+    xmlNodePtr span=paragraph ? paragraph->last : NULL;
+    if (![tag(span) isEqual:@"span"] || !span->properties || span->properties->next ||
+        span->properties->ns || !xmlStrEqual(span->properties->name,BAD_CAST "class") ||
+        ![get(span,@"class") isEqual:@"Apple-converted-space"] ||
+        (span->ns && !xmlStrEqual(span->ns->href,BAD_CAST XHTML.UTF8String))) return NULL;
+    xmlNodePtr space=span->children, br=space ? space->next : NULL;
+    if (!space || space->type!=XML_TEXT_NODE || ![S(space->content) isEqual:@"\u00a0"] ||
+        ![tag(br) isEqual:@"br"] || br->next || br->properties || br->children ||
+        (br->ns && !xmlStrEqual(br->ns->href,BAD_CAST XHTML.UTF8String))) return NULL;
+    return br;
+}
 void set(xmlNodePtr p, NSString *k, NSString *v) {
     xmlSetProp(p, BAD_CAST k.UTF8String, BAD_CAST v.UTF8String);
 }

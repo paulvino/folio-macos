@@ -373,14 +373,27 @@ static BOOL firstInParagraph(xmlNodePtr br, xmlNodePtr p) {
     return YES;
 }
 
-static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant) {
-    NSString *cl = get(p,@"class"), *style = get(p,@"style");
-    if ([style hasSuffix:geometry] || !neutralLayout(p,NO) || specialContext(p) ||
+// Only ignore the exact marker of a validated stylesheet created by Folio.
+static NSString *originalClass(xmlNodePtr p, NSString *marker) {
+    NSString *cl = get(p,@"class");
+    NSArray *classTokens = tokens(cl);
+    if (!marker || ![classTokens containsObject:marker]) return cl;
+    NSMutableArray *without = [classTokens mutableCopy];
+    [without removeObject:marker];
+    return [without componentsJoinedByString:@" "];
+}
+
+static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant, NSString *marker, BOOL *matched) {
+    *matched = NO;
+    NSString *cl = originalClass(p,marker), *style = get(p,@"style");
+    BOOL alreadyStyled = [style hasSuffix:geometry];
+    if (!neutralLayout(p,NO) || specialContext(p) ||
         (cl.length && ![cl isEqual:dominant] && !oneOf(cl,@[@"normal",@"MsoNormal",@"prose",@"bodytext",@"text"])))
         return NO;
     NSMutableArray *pairs = [NSMutableArray array];
-    xmlNodePtr leading = NULL;
+    xmlNodePtr leading = NULL, trailing=FolioTrailingAppleBreak(p);
     for (xmlNodePtr n=nextElement(p,p); n; n=nextElement(n,p)) {
+        if (n==trailing || FolioTransparentPagebreak(n)) continue;
         if ([tag(n) isEqual:@"br"]) {
             if (!ao3 || leading || !plainBreak(n)) return NO;
             if (firstInParagraph(n,p)) {
@@ -394,12 +407,23 @@ static BOOL styleParagraph(xmlNodePtr p, BOOL ao3, NSString *dominant) {
                    !neutralLayout(n,NO)) return NO;
     }
     if ([contents(p) rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) return NO;
+    // Already compacted paragraphs from earlier Folio versions only need the
+    // CSS fallback. Do not compact their gaps a second time on a repeat pass.
+    if (alreadyStyled) {
+        if (!leading && !pairs.count) *matched = YES;
+        return NO;
+    }
     if (pairs.count && !splitPairs(p,pairs)) return NO;
     if (leading) {
         xmlUnlinkNode(leading);
         xmlFreeNode(leading);
     }
+    if (trailing) {
+        xmlUnlinkNode(trailing);
+        xmlFreeNode(trailing);
+    }
     set(p,@"style",[(style.length ? [style stringByAppendingString:@";"] : @"") stringByAppendingString:geometry]);
+    *matched = YES;
     return YES;
 }
 
@@ -414,8 +438,89 @@ static BOOL plainPublicationGap(xmlNodePtr n, NSString *dominant) {
     return YES;
 }
 
-static BOOL reflowChapter(xmlNodePtr root) {
+// The class rule is deliberately ordinary CSS as well as an important rule:
+// some reading-device pipelines discard inline styles or !important. Keep
+// the original inline geometry, scope both rules to these vetted paragraphs.
+static NSData *reflowCSS(NSString *marker) {
+    NSString *css = [NSString stringWithFormat:
+        @"p.%@ { text-indent: 1em; margin-top: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }\n"
+         "html body p.%@ { %@ }\n",marker,marker,geometry];
+    return [css dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static NSString *reflowMarker(NSDictionary *files, NSString *package, BOOL *existing) {
+    *existing = NO;
+    __block NSString *old = nil;
+    readXML(files[package],@"package",^(xmlNodePtr root) {
+        xmlNodePtr manifest = direct(root,@"manifest");
+        for (xmlNodePtr n=manifest->children;n;n=n->next) {
+            NSString *uid=get(n,@"id"), *filename=[uid stringByAppendingString:@".css"];
+            if ([tag(n) isEqual:@"item"] && [get(n,@"media-type").lowercaseString isEqual:@"text/css"] &&
+                [uid rangeOfString:@"^folio-reflow-v1-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                           options:NSRegularExpressionSearch].location != NSNotFound &&
+                [get(n,@"href") isEqual:filename] &&
+                [files[resolve(package,filename)] isEqual:reflowCSS(uid)]) {
+                old=uid;
+                break;
+            }
+        }
+    });
+    if (old) { *existing=YES; return old; }
+
+    // Avoid reusing a publisher's arbitrary class, manifest id or filename.
+    // Random names also protect against escaped CSS class spellings.
+    for (NSUInteger attempts=0;attempts<16;attempts++) {
+        NSString *marker=[@"folio-reflow-v1-" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
+        NSData *bytes=[marker dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL collision=NO;
+        for (NSString *path in files) {
+            NSData *data=files[path];
+            if ([path.lowercaseString containsString:marker] ||
+                [data rangeOfData:bytes options:0 range:NSMakeRange(0,data.length)].location!=NSNotFound) {
+                collision=YES; break;
+            }
+        }
+        if (!collision) return marker;
+    }
+    fail(FolioString(@"epub.structure"));
+    return nil;
+}
+
+// The asset lives beside the OPF; content documents may be in unrelated nested
+// directories. Build an IRI from path segments, not a filesystem URL.
+static NSString *relativeHref(NSString *fromPath, NSString *toPath) {
+    NSArray *from=[fromPath componentsSeparatedByString:@"/"], *to=[toPath componentsSeparatedByString:@"/"];
+    NSUInteger common=0;
+    while (common+1<MIN(from.count,to.count) && [from[common] isEqual:to[common]]) common++;
+    NSMutableArray *parts=[NSMutableArray array];
+    for (NSUInteger i=common;i+1<from.count;i++) [parts addObject:@".."];
+    NSMutableCharacterSet *safe=[NSCharacterSet.alphanumericCharacterSet mutableCopy];
+    [safe addCharactersInString:@"-._~"];
+    for (NSUInteger i=common;i<to.count;i++)
+        [parts addObject:[to[i] stringByAddingPercentEncodingWithAllowedCharacters:safe]];
+    NSString *href=[parts componentsJoinedByString:@"/"];
+    check([resolve(fromPath,href) isEqual:toPath]);
+    return href;
+}
+
+static BOOL linkReflowCSS(xmlNodePtr head, NSString *path, NSString *cssPath) {
+    NSString *href=relativeHref(path,cssPath);
+    for (xmlNodePtr n=head->children;n;n=n->next)
+        if ([tag(n) isEqual:@"link"] && [get(n,@"rel") isEqual:@"stylesheet"] &&
+            [get(n,@"href") isEqual:href] && !get(n,@"media").length)
+            return NO;
+    xmlNodePtr link=xmlNewChild(head,head->ns,BAD_CAST "link",NULL);
+    check(link!=NULL);
+    set(link,@"rel",@"stylesheet");
+    set(link,@"type",@"text/css");
+    set(link,@"href",href);
+    return YES;
+}
+
+static BOOL reflowChapter(xmlNodePtr root, NSString *marker, NSString *path, NSString *cssPath, BOOL *usesCSS) {
     BOOL changed = NO;
+    xmlNodePtr head=direct(root,@"head");
+    BOOL marked=NO;
     FOR_TREE(block,root) {
         if (!oneOf(tag(block),@[@"body",@"div",@"section",@"article",@"main"])) continue;
         BOOL ao3;
@@ -425,7 +530,7 @@ static BOOL reflowChapter(xmlNodePtr root) {
         for (xmlNodePtr n=block->children; n; n=n->next) {
             if (![tag(n) isEqual:@"p"]) continue;
             count++;
-            [classes addObject:get(n,@"class")];
+            [classes addObject:originalClass(n,marker)];
         }
         if (count < 2 || (count * 2 <= xmlChildElementCount(block) && ao3)) continue;
         NSString *dominant = nil;
@@ -441,13 +546,26 @@ static BOOL reflowChapter(xmlNodePtr root) {
                 [gap addObject:[NSValue valueWithPointer:n]];
                 continue;
             }
-            prose = [tag(n) isEqual:@"p"] && styleParagraph(n,ao3,dominant);
+            BOOL matched=NO;
+            prose = [tag(n) isEqual:@"p"] && styleParagraph(n,ao3,dominant,marker,&matched);
+            if (matched && head) {
+                marked=YES;
+                NSString *cl=get(n,@"class");
+                if (![tokens(cl) containsObject:marker]) {
+                    set(n,@"class",trim([cl stringByAppendingFormat:@" %@",marker]));
+                    changed=YES;
+                }
+            }
             if (prose && gap) [gaps addObject:gap];
             else compactGaps(gaps);
             gap = nil;
             if (prose) changed = YES;
         }
         compactGaps(gaps);
+    }
+    if (marked) {
+        *usesCSS=YES;
+        changed=linkReflowCSS(head,path,cssPath) || changed;
     }
     return changed;
 }
@@ -862,10 +980,28 @@ static BOOL reflowChapter(xmlNodePtr root) {
                     xmlNodeSetContent(n,BAD_CAST [[[NSISO8601DateFormatter new] stringFromDate:NSDate.date] UTF8String]);
             result[self->_package]=serialize(root);
         });
+        BOOL cssExists=NO;
+        NSString *marker=reflowMarker(result,_package,&cssExists);
+        NSString *cssName=[marker stringByAppendingString:@".css"], *cssPath=resolve(_package,cssName);
+        __block BOOL usesCSS=NO;
         for (NSString *path in _readingOrder) @autoreleasepool {
             [engine validateCancelled];
-            readXML(files[path],@"html",^(xmlNodePtr root) {
-                if (reflowChapter(root)) result[path] = serialize(root);
+            readXML(result[path],@"html",^(xmlNodePtr root) {
+                if (reflowChapter(root,marker,path,cssPath,&usesCSS)) result[path] = serialize(root);
+            });
+        }
+        if (usesCSS && !cssExists) {
+            check(!result[cssPath] && result.count<10000);
+            result[cssPath]=reflowCSS(marker);
+            readXML(result[_package],@"package",^(xmlNodePtr root) {
+                xmlNodePtr manifest=direct(root,@"manifest");
+                check(manifest!=NULL);
+                xmlNodePtr item=xmlNewChild(manifest,manifest->ns,BAD_CAST "item",NULL);
+                check(item!=NULL);
+                set(item,@"id",marker);
+                set(item,@"href",cssName);
+                set(item,@"media-type",@"text/css");
+                result[self->_package]=serialize(root);
             });
         }
         // The small-archive fast path must not discard chapter edits.

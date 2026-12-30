@@ -22,6 +22,8 @@ static inline NSString *skippedImageReport(NSUInteger count) {
 }
 NSString *S(const xmlChar *p);
 void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps);
+BOOL FolioTransparentPagebreak(xmlNodePtr node);
+xmlNodePtr FolioTrailingAppleBreak(xmlNodePtr paragraph);
 NSString *FolioBookLanguage(NSString *value);
 NSString *trim(NSString *s);
 NSString *tag(xmlNodePtr p);
