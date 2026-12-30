@@ -6,6 +6,23 @@
 
 static NSColor *blue(void) { return [NSColor colorWithRed:.31 green:.60 blue:.85 alpha:1]; }
 static NSColor *ink(void) { return [NSColor colorWithRed:.12 green:.18 blue:.24 alpha:1]; }
+// Solid primary action stays legible even when the window is not key; no glass materials.
+@interface ExportButton : NSButton @end
+@implementation ExportButton
+- (void)drawRect:(NSRect)dirty {
+    NSRect rect=NSInsetRect(self.bounds,3,3);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:7 yRadius:7];
+    NSColor *fill=self.enabled?[NSColor colorWithRed:.25 green:.49 blue:.68 alpha:1]:[NSColor colorWithWhite:.90 alpha:1];
+    if (self.enabled && self.highlighted) fill=[fill blendedColorWithFraction:.15 ofColor:NSColor.blackColor];
+    [fill setFill]; [path fill];
+    NSDictionary *attrs=@{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName:self.enabled?NSColor.whiteColor:NSColor.secondaryLabelColor};
+    NSSize size=[self.title sizeWithAttributes:attrs];
+    [self.title drawAtPoint:NSMakePoint(floor(NSMidX(rect)-size.width/2),floor(NSMidY(rect)-size.height/2)) withAttributes:attrs];
+}
+- (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self setNeedsDisplay:YES]; }
+- (void)setTitle:(NSString *)title { [super setTitle:title]; [self setNeedsDisplay:YES]; }
+@end
 @class Controller;
 @interface Paper : NSView
 @end
@@ -113,8 +130,9 @@ static void paint(NSView *v, NSColor *c, CGFloat radius) {
 @property(strong) NSDictionary<NSString *, NSTextField *> *fields;
 @property(strong) NSButton *convert, *choose, *selectCover, *reveal, *advanced;
 @property(strong) Paper *advancedBody, *footer;
-@property(strong) NSTextField *fileInfo;
-@property(strong) NSImageView *coverGlyph, *statusGlyph;
+@property(strong) NSTextField *fileInfo, *coverTitle, *optionalLabel;
+@property(strong) NSImageView *coverGlyph, *statusGlyph, *bookCheck;
+@property(strong) DropCard *coverThumb;
 @property(strong) NSMenu *coverMenu;
 @property(strong) NSMenuItem *clear;
 @property long long sourceBytes;
@@ -602,39 +620,44 @@ static NSScrollView *reportView(NSString *value) {
     [v addSubview:drop]; [drop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     __weak Controller *weak=self;
     drop.dropped=^(NSURL *u){ [weak load:u]; };
-    NSImageView *bookIcon=[[NSImageView alloc] initWithFrame:NSMakeRect(326,22,50,43)];
+    Paper *tile=[[Paper alloc] initWithFrame:NSMakeRect(323,20,56,52)];
+    paint(tile,[NSColor colorWithRed:.885 green:.941 blue:.984 alpha:1],12); [drop addSubview:tile];
+    NSImageView *bookIcon=[[NSImageView alloc] initWithFrame:NSMakeRect(9,8,38,36)];
     bookIcon.image=[NSImage imageWithSystemSymbolName:@"book" accessibilityDescription:nil];
     bookIcon.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:35 weight:NSFontWeightRegular];
-    bookIcon.contentTintColor=blue(); [drop addSubview:bookIcon];
+    bookIcon.contentTintColor=blue(); [tile addSubview:bookIcon];
+    self.bookCheck=[[NSImageView alloc] initWithFrame:NSMakeRect(38,33,16,16)]; self.bookCheck.image=[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:nil]; self.bookCheck.contentTintColor=blue(); [tile addSubview:self.bookCheck];
     self.path=label(drop,@"input.hint",20,NSFontWeightSemibold,NSMakeRect(50,74,602,28));
     self.path.alignment=NSTextAlignmentCenter;
     self.fileInfo=label(drop,@"input.formats",13,NSFontWeightRegular,NSMakeRect(45,105,612,21));
     self.fileInfo.alignment=NSTextAlignmentCenter; self.fileInfo.textColor=NSColor.secondaryLabelColor;
-    self.choose=button(drop,@"input.choose",self,@selector(open:),NSMakeRect(265,139,172,33));
+    self.choose=button(drop,@"input.choose",self,@selector(open:),NSMakeRect(277,138,148,34));
     self.clearInput=button(drop,@"input.clear",self,@selector(resetInput:),NSMakeRect(658,10,32,28));
     self.clearInput.bordered=NO;
     self.clearInput.image=[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:nil];
     self.clearInput.imagePosition=NSImageOnly; self.clearInput.contentTintColor=NSColor.secondaryLabelColor;
     self.clearInput.hidden=YES;
-    label(v,@"book.details",18,NSFontWeightSemibold,NSMakeRect(30,277,360,25));
-    self.fields=@{@"title":field(v,@"book.title",31,315,385), @"author":field(v,@"book.author",31,377,385)};
+    label(v,@"book.details",16,NSFontWeightSemibold,NSMakeRect(30,277,360,25));
+    self.fields=@{@"title":field(v,@"book.title",31,315,399), @"author":field(v,@"book.author",31,377,399)};
     for (NSTextField *f in self.fields.allValues) f.enabled=NO;
-    label(v,@"cover.title",15,NSFontWeightSemibold,NSMakeRect(455,285,276,24));
-    DropCard *card=[[DropCard alloc] initWithFrame:NSMakeRect(454,318,277,108)];
+    NSBox *column=[[NSBox alloc] initWithFrame:NSMakeRect(444,278,1,152)]; column.boxType=NSBoxSeparator; [v addSubview:column];
+    NSTextField *coverTitle=label(v,@"cover.title",16,NSFontWeightSemibold,NSMakeRect(467,277,125,24));
+    self.optionalLabel=label(v,@"cover.optional",11,NSFontWeightRegular,NSMakeRect(523,281,170,19));
+    self.coverTitle=coverTitle; self.optionalLabel.textColor=NSColor.secondaryLabelColor;
+    DropCard *card=[[DropCard alloc] initWithFrame:NSMakeRect(465,311,267,119)];
     [v addSubview:card]; [card registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     card.dropped=^(NSURL *url){[weak useCover:url];};
-    Paper *thumb=[[Paper alloc] initWithFrame:NSMakeRect(2,2,70,91)]; [card addSubview:thumb];
+    DropCard *thumb=[[DropCard alloc] initWithFrame:NSMakeRect(2,2,80,113)]; self.coverThumb=thumb; thumb.dashed=YES; [card addSubview:thumb];
     paint(thumb,[NSColor colorWithRed:.957 green:.973 blue:.99 alpha:1],6);
-    thumb.layer.borderWidth=1; thumb.layer.borderColor=[NSColor colorWithWhite:.84 alpha:1].CGColor;
-    self.coverGlyph=[[NSImageView alloc] initWithFrame:NSMakeRect(17,25,36,36)];
+    self.coverGlyph=[[NSImageView alloc] initWithFrame:NSMakeRect(24,40,32,32)];
     self.coverGlyph.image=[NSImage imageWithSystemSymbolName:@"photo" accessibilityDescription:nil];
     self.coverGlyph.contentTintColor=blue(); [thumb addSubview:self.coverGlyph];
     self.coverPreview=[[NSImageView alloc] initWithFrame:NSInsetRect(thumb.bounds,2,2)];
     self.coverPreview.imageScaling=NSImageScaleProportionallyUpOrDown; [thumb addSubview:self.coverPreview];
-    self.coverLabel=label(card,@"cover.auto",12,NSFontWeightMedium,NSMakeRect(85,5,188,19));
-    NSTextField *kinds=label(card,@"cover.formats",11,NSFontWeightRegular,NSMakeRect(85,28,187,17));
+    self.coverLabel=label(card,@"cover.auto",12,NSFontWeightMedium,NSMakeRect(94,24,172,19));
+    NSTextField *kinds=label(card,@"cover.formats",11,NSFontWeightRegular,NSMakeRect(94,47,172,17));
     kinds.textColor=NSColor.secondaryLabelColor;
-    self.selectCover=button(card,@"cover.choose",self,@selector(showCoverActions:),NSMakeRect(81,55,194,30));
+    self.selectCover=button(card,@"cover.choose",self,@selector(showCoverActions:),NSMakeRect(88,69,178,30));
     self.coverMenu=[NSMenu new]; self.coverMenu.autoenablesItems=NO;
     for (NSArray *pair in @[@[@"cover.browse",NSStringFromSelector(@selector(pickCover:))],
         @[@"cover.gallery",NSStringFromSelector(@selector(showGallery:))],@[@"cover.reset",NSStringFromSelector(@selector(clearCover:))],
@@ -658,18 +681,20 @@ static NSScrollView *reportView(NSString *value) {
     self.footer=[[Paper alloc] initWithFrame:NSMakeRect(0,499,width,61)]; [v addSubview:self.footer];
     NSBox *line=[[NSBox alloc] initWithFrame:NSMakeRect(30,0,702,1)]; line.boxType=NSBoxSeparator; [self.footer addSubview:line];
     self.statusGlyph=[[NSImageView alloc] initWithFrame:NSMakeRect(33,22,15,15)];
+    paint(self.footer,[NSColor colorWithRed:.976 green:.981 blue:.987 alpha:1],0);
     [self.footer addSubview:self.statusGlyph];
     self.conversionProgress=[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(32,22,16,16)];
     self.conversionProgress.style=NSProgressIndicatorStyleSpinning; self.conversionProgress.controlSize=NSControlSizeSmall;
     self.conversionProgress.indeterminate=YES; self.conversionProgress.displayedWhenStopped=NO;
     self.conversionProgress.hidden=YES; self.conversionProgress.accessibilityLabel=FolioString(@"progress.label");
     [self.footer addSubview:self.conversionProgress];
-    self.status=label(self.footer,@"status.start",13,NSFontWeightRegular,NSMakeRect(58,13,323,38));
+    self.status=label(self.footer,@"status.start",13,NSFontWeightRegular,NSMakeRect(58,18,323,38));
     self.status.maximumNumberOfLines=2; self.status.lineBreakMode=NSLineBreakByWordWrapping;
     self.reveal=button(self.footer,@"action.finder",self,@selector(reveal:),NSMakeRect(382,13,140,34));
     self.cancelExport=button(self.footer,@"action.cancel",self,@selector(cancelExport:),NSMakeRect(377,13,151,34));
     self.reveal.hidden=self.cancelExport.hidden=YES;
-    self.convert=button(self.footer,@"action.save",self,@selector(save:),NSMakeRect(534,11,200,38));
+    self.convert=[[ExportButton alloc] initWithFrame:NSMakeRect(534,11,200,39)]; self.convert.bordered=NO;
+    self.convert.identifier=@"action.save"; self.convert.title=FolioString(@"action.save"); self.convert.target=self; self.convert.action=@selector(save:); [self.footer addSubview:self.convert];
     self.convert.bezelColor=blue(); self.convert.keyEquivalent=@"\r"; self.convert.enabled=NO;
     [self refreshBookCard]; [self syncCoverActions]; [self updateAdvanced]; [self showStatus:@"status.start"];
     [self.win center];
@@ -795,11 +820,15 @@ static NSScrollView *reportView(NSString *value) {
     self.path.stringValue=loaded?self.input.lastPathComponent:FolioString(@"input.hint");
     self.fileInfo.stringValue=loaded?[NSString stringWithFormat:@"%@ · %@",self.input.pathExtension.uppercaseString,
         [NSByteCountFormatter stringFromByteCount:self.sourceBytes countStyle:NSByteCountFormatterCountStyleFile]]:FolioString(@"input.formats");
-    self.clearInput.hidden=!loaded; self.clearInput.toolTip=FolioString(@"input.clear"); self.clearInput.accessibilityLabel=self.clearInput.toolTip;
+    self.bookCheck.hidden=!loaded;
+    self.fields[@"title"].placeholderString=FolioString(@"book.titleHint"); self.fields[@"author"].placeholderString=FolioString(@"book.authorHint");
+    [self.coverTitle sizeToFit]; [self.optionalLabel setFrameOrigin:NSMakePoint(NSMaxX(self.coverTitle.frame)+5,281)];
+    self.clearInput.hidden=!loaded; self.clearInput.title=@""; self.clearInput.imagePosition=NSImageOnly; self.clearInput.toolTip=FolioString(@"input.clear"); self.clearInput.accessibilityLabel=self.clearInput.toolTip;
     self.convert.title=FolioString(loaded ? (self.epubInput?@"action.optimize":@"action.convert") : @"action.save");
 }
 - (void)syncCoverActions {
     self.coverGlyph.hidden=self.coverPreview.image!=nil;
+    self.coverThumb.dashed=!self.coverGlyph.hidden; [self.coverThumb setNeedsDisplay:YES];
     self.selectCover.title=FolioString((self.cover || self.coverPreview.image || self.publication.hasCover) ? @"cover.change" : @"cover.choose");
     for (NSMenuItem *item in self.coverMenu.itemArray) item.title=FolioString(item.representedObject);
     if (self.pictures.count) self.galleryButton.title=[NSString stringWithFormat:FolioString(@"cover.galleryCount"),(unsigned long)self.pictures.count];
@@ -824,6 +853,7 @@ static NSScrollView *reportView(NSString *value) {
 }
 - (void)showSaved {
     NSString *size=[NSByteCountFormatter stringFromByteCount:self.savedBytes countStyle:NSByteCountFormatterCountStyleFile];
+    self.status.identifier=nil;
     self.status.stringValue=[NSString stringWithFormat:FolioString(@"status.saved"),size];
     if (self.epubInput && self.sourceBytes>self.savedBytes)
         self.status.stringValue=[self.status.stringValue stringByAppendingFormat:FolioString(@"status.savings"),
@@ -889,7 +919,7 @@ static NSScrollView *reportView(NSString *value) {
                 return;
             }
             self.pictures = pictures;
-            [self showStatus:pictures.count ? @"status.ready" : @"status.noImages"];
+            [self showStatus:@"status.readyHTML"];
             self.galleryButton.enabled = pictures.count > 0;
             if (pictures.count) {
                 self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
@@ -975,7 +1005,7 @@ static NSScrollView *reportView(NSString *value) {
             if (self.pictures.count)
                 self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
                                             (unsigned long)self.pictures.count];
-            [self showStatus:self.pictures.count ? @"status.ready" : @"status.noImages"];
+            [self showStatus:@"status.readyEPUB"]; [self setConverting:NO];
         });
     }];
     [self.metadataQueue addOperation:op];
@@ -984,7 +1014,7 @@ static NSScrollView *reportView(NSString *value) {
     if (self.busy)
         return;
     BOOL epub = [u.pathExtension.lowercaseString isEqual:@"epub"];
-    if (!u.isFileURL || (!epub && ![@[ @"html", @"xhtml", @"xht" ] containsObject:u.pathExtension.lowercaseString])) {
+    if (!u.isFileURL || (!epub && !extBook(u))) {
         [self alert:FolioString(@"input.required") text:FolioString(@"input.formats")];
         return;
     }
@@ -1005,7 +1035,7 @@ static NSScrollView *reportView(NSString *value) {
     self.convert.enabled = YES;
     self.coverLabel.stringValue = FolioString(@"cover.auto");
     self.clear.enabled = NO;
-    [self showStatus:@"status.metadata"];
+    [self showStatus:@"status.metadata"]; [self setConverting:YES];
     for (NSTextField *f in self.fields.allValues)
         f.stringValue = @"";
     self.fields[@"title"].stringValue = u.lastPathComponent.stringByDeletingPathExtension;
@@ -1201,8 +1231,9 @@ static NSScrollView *reportView(NSString *value) {
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ self.last ]];
 }
 - (void)showStatus:(NSString *)key {
-    self.statusGlyph.image=[NSImage imageWithSystemSymbolName:([key isEqual:@"status.ready"] || [key isEqual:@"status.noImages"]) ? @"checkmark.circle.fill" : @"circle.fill" accessibilityDescription:nil];
-    self.statusGlyph.contentTintColor=([key isEqual:@"status.ready"] || [key isEqual:@"status.noImages"]) ? NSColor.systemGreenColor : [NSColor colorWithWhite:.73 alpha:1];
+    BOOL ready=[key isEqual:@"status.readyHTML"] || [key isEqual:@"status.readyEPUB"];
+    self.statusGlyph.image=[NSImage imageWithSystemSymbolName:ready?@"checkmark.circle":@"clock" accessibilityDescription:nil];
+    self.statusGlyph.contentTintColor=ready?NSColor.systemGreenColor:NSColor.secondaryLabelColor;
     self.status.identifier = key;
     self.status.stringValue = FolioString(key);
 }

@@ -9,6 +9,33 @@ static const xmlChar *DCURI = BAD_CAST "http://purl.org/dc/elements/1.1/";
 static BOOL isDC(xmlNodePtr node) {
     return node && node->ns && xmlStrEqual(node->ns->href,DCURI);
 }
+// Use the very same primary-node selection when displaying and when editing. A
+// creator can be an illustrator/translator; a dc:title can be a subtitle.
+static xmlNodePtr primaryDC(xmlNodePtr md, NSString *field) {
+    BOOL author=[field isEqual:@"creator"];
+    NSMutableDictionary<NSString *,NSMutableSet *> *refinements=[NSMutableDictionary dictionary];
+    for (xmlNodePtr n=md->children;n;n=n->next) {
+        if (![tag(n) isEqual:@"meta"] || !n->ns || !md->ns || !xmlStrEqual(n->ns->href,md->ns->href)) continue;
+        NSString *ref=get(n,@"refines"), *property=trim(get(n,@"property"));
+        if (![ref hasPrefix:@"#"] || ref.length<2 || ![property isEqual:(author?@"role":@"title-type")]) continue;
+        NSString *key=[ref substringFromIndex:1];
+        if (!refinements[key]) refinements[key]=[NSMutableSet set];
+        [refinements[key] addObject:trim(contents(n)).lowercaseString];
+    }
+    xmlNodePtr fallback=NULL;
+    for (xmlNodePtr n=md->children;n;n=n->next) {
+        if (!isDC(n) || ![tag(n) isEqual:field]) continue;
+        NSMutableSet *values=[refinements[get(n,@"id")] mutableCopy] ?: [NSMutableSet set];
+        if (author) {
+            xmlChar *role=xmlGetNsProp(n,BAD_CAST "role",BAD_CAST "http://www.idpf.org/2007/opf");
+            if (role) { [values addObject:trim(S(role)).lowercaseString]; xmlFree(role); }
+        }
+        if ([values containsObject:(author?@"aut":@"main")] || (author && [values containsObject:@"author"]))
+            return n;
+        if (!values.count && !fallback) fallback=n;
+    }
+    return fallback;
+}
 static NSArray *tokens(NSString *value) {
     NSMutableArray *parts = [[value componentsSeparatedByCharactersInSet:
                               NSCharacterSet.whitespaceAndNewlineCharacterSet] mutableCopy];
@@ -547,6 +574,10 @@ static BOOL reflowChapter(xmlNodePtr root) {
         xmlNodePtr order = direct(root,@"spine");
         check(metadata && manifest && order);
         NSString *legacy = nil, *modern = nil, *nav = nil, *ncx = nil;
+        for (NSString *key in @[@"title",@"creator"]) {
+            xmlNodePtr node=primaryDC(metadata,key);
+            if (node) meta[[key isEqual:@"creator"]?@"author":key]=trim(contents(node));
+        }
         for (xmlNodePtr n=metadata->children; n; n=n->next) {
             if (n->type != XML_ELEMENT_NODE) continue;
             NSString *t = tag(n);
@@ -555,8 +586,8 @@ static BOOL reflowChapter(xmlNodePtr root) {
                 if (([get(n,@"property") hasSuffix:@":layout"] && ![trim(contents(n)) isEqual:@"reflowable"]) ||
                     ([get(n,@"name") isEqual:@"fixed-layout"] && ![get(n,@"content") isEqual:@"false"]))
                     fail(FolioString(@"epub.layout"));
-            } else if (isDC(n)) {
-                NSString *field = [t isEqual:@"creator"] ? @"author" : t;
+            } else if (isDC(n) && ![t isEqual:@"title"] && ![t isEqual:@"creator"]) {
+                NSString *field = t;
                 if (!meta[field]) meta[field] = trim(contents(n));
             }
         }
@@ -811,9 +842,7 @@ static BOOL reflowChapter(xmlNodePtr root) {
         if (changes.count) readXML(files[_package],@"package",^(xmlNodePtr root) {
             xmlNodePtr md=direct(root,@"metadata"); check(md!=NULL);
             for (NSString *key in changes) {
-                xmlNodePtr node=NULL;
-                for (xmlNodePtr n=md->children;n;n=n->next)
-                    if (isDC(n) && [tag(n) isEqual:key]) { node=n; break; }
+                xmlNodePtr node=primaryDC(md,key);
                 if (!node) {
                     xmlNsPtr ns=xmlSearchNsByHref(root->doc,md,DCURI);
                     if (!ns) {
@@ -828,6 +857,9 @@ static BOOL reflowChapter(xmlNodePtr root) {
                 xmlNodeSetContent(node,NULL);
                 check(xmlAddChild(node,xmlNewText(BAD_CAST [changes[key] UTF8String]))!=NULL);
             }
+            for (xmlNodePtr n=md->children;n;n=n->next)
+                if ([tag(n) isEqual:@"meta"] && [get(n,@"property") isEqual:@"dcterms:modified"] && !get(n,@"refines").length)
+                    xmlNodeSetContent(n,BAD_CAST [[[NSISO8601DateFormatter new] stringFromDate:NSDate.date] UTF8String]);
             result[self->_package]=serialize(root);
         });
         for (NSString *path in _readingOrder) @autoreleasepool {

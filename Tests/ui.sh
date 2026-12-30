@@ -22,6 +22,7 @@ make(Path('build/limit.epub'), {'inline.png':image, 'duplicate.png':image},
      size=23999999, title='Synthetic title')
 b.doCleanups()
 PY
+python3 Tests/ui_fixture.py 'build/The Blue Atlas.epub'
 app="$CFFIXED_USER_HOME/Folio.app"
 ditto dist/Folio.app "$app"
 cp build/UITest "$app/Contents/MacOS/Folio"
@@ -49,5 +50,17 @@ for interface, book in [('en','fr-CA'), ('ru','fr-CA')]:
         opf = ET.fromstring(z.read('EPUB/content.opf'))
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}language') == book
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}title') == 'Synthetic title'
+for lang in ('en','ru'):
+    with zipfile.ZipFile(f'build/redesign-edited-{lang}.epub') as z:
+        assert not z.testzip()
+        op=ET.fromstring(z.read('book.opf')); dc='{http://purl.org/dc/elements/1.1/}'
+        md=op.find('{*}metadata')
+        assert [x.text for x in md.findall(dc+'title')]==['Atlas alternatif','A & B <3']
+        assert [x.text for x in md.findall(dc+'creator')]==['A. Second','J & M']
+        assert md.findtext(dc+'publisher')=='Wave House' and md.findtext(dc+'language')=='fr-CA'
+        assert md.findtext(dc+'description')=='Safe original test.'
+        assert {n.get('refines') for n in md.findall('{*}meta') if n.get('refines')}=={'#author-main','#title-main','#title-alt','#second'}
+        assert op.find('.//{*}item[@properties="cover-image"]') is not None
+print('Editable EPUB metadata: primary title and author, literal &, refinements, second author, language and original cover OK')
 print('EPUB metadata after switches: source fr-CA retained under both interfaces OK')
 PY

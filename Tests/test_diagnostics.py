@@ -78,7 +78,7 @@ def run():
             report('No completion recorded', 'Packaging EPUB')
             book.i.write_text('<html>MarkerSecret</html>')
             convert(expected=1)
-            report('Parsing AO3', 'Error')
+            report('Parsing book structure', 'Error')
             book.html('<p>MarkerBody</p>')
             book.o.unlink()
             book.o.mkdir()

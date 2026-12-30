@@ -235,6 +235,33 @@ NSDictionary *metaFrom(xmlDocPtr d) {
             break;
         }
     }
+    // A work's own metadata outranks the language of the export template.
+    // Read only a labeled preface value, never guess from prose or translate it.
+    FOR_ELEMENTS (z, front ? front->children : NULL) {
+        if (![tag(z) isEqual:@"dt"]) continue;
+        NSString *caption=[trim(contents(z)).lowercaseString stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@": "]];
+        if (![caption isEqual:@"language"] && ![caption isEqual:@"язык"]) continue;
+        xmlNodePtr value=xmlNextElementSibling(z);
+        if (![tag(value) isEqual:@"dd"]) continue;
+        NSString *name=trim(contents(value)); if (!name.length) continue;
+        static NSDictionary *names; static dispatch_once_t namesOnce;
+        dispatch_once(&namesOnce, ^{
+            NSMutableDictionary *map=[NSMutableDictionary dictionary];
+            NSLocale *english=[NSLocale localeWithLocaleIdentifier:@"en"];
+            NSArray *codes=[NSLocale.ISOLanguageCodes sortedArrayUsingSelector:@selector(compare:)];
+            for (NSString *code in codes) {
+                for (NSLocale *locale in @[english,[NSLocale localeWithLocaleIdentifier:code]]) {
+                    NSString *display=[locale localizedStringForLanguageCode:code].lowercaseString;
+                    if (display.length && (!map[display] || [map[display] length]>code.length)) map[display]=code;
+                }
+            }
+            names=map.copy;
+        });
+        NSString *code=names[name.lowercaseString];
+        if (!code && ([name containsString:@"-"] || name.length<=3)) code=FolioBookLanguage(name);
+        if (code) m[@"language"]=code;
+        break;
+    }
     if (front || byline) {
         xmlNodePtr h = first(front ? front->children : root, @"h1");
         if (h && trim(contents(h)).length)

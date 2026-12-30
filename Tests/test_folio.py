@@ -213,6 +213,11 @@ class Books(unittest.TestCase):
                 self.runapp(); _,o,_=self.read()
                 for key,value in [('language',expected),('publisher','North'),('description','A description')]:
                     self.assertEqual(o.findtext('.//'+DC+key),value)
+    def test_work_language_over_template(self):
+        self.html('<p>Linguistic content unchanged.</p>')
+        self.i.write_text(self.i.read_text().replace('<h1>Книга</h1>', '<h1>Книга</h1><dl><dt>Language:</dt><dd>Русский</dd></dl>'))
+        self.runapp(); _,o,_=self.read()
+        self.assertEqual(o.findtext('.//'+DC+'language'),'ru')
     def test_ao3_metadata_and_language_default(self):
         self.html('<div class="meta group"><h2 class="heading">Первая</h2></div><div class="userstuff"><p align="center">1</p><h3><a rel="author">Переводчик</a></h3></div>',chaptered=True)
         self.runapp();d,op,nav=self.read();self.assertEqual([x.text for x in nav.iter(H+'a')],['Preface','Первая']);self.assertEqual(op.find('.//'+DC+'title').text,'Книга');self.assertEqual(op.find('.//'+DC+'creator').text,'Автор');self.assertEqual(op.find('.//'+DC+'language').text,'en')

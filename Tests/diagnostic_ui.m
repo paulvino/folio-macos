@@ -33,6 +33,10 @@ NSSharingService *testComposer(void) {
     [self.delegate sharingService:(id)self didFailToShareItems:items error:[NSError errorWithDomain:@"test" code:1 userInfo:nil]];
 }
 @end
+@interface TestDrop : NSObject
+@property(strong) NSPasteboard *draggingPasteboard;
+@end
+@implementation TestDrop @end
 @interface Controller (Smoke)
 - (void)load:(NSURL *)url;
 - (BOOL)useCover:(NSURL *)url;
@@ -97,6 +101,17 @@ static BOOL containsLabel(NSView *view, NSString *value) {
             return YES;
     return NO;
 }
+static void dropFile(NSView *view, NSURL *url) {
+    TestDrop *drag=[TestDrop new]; drag.draggingPasteboard=[NSPasteboard pasteboardWithUniqueName];
+    [drag.draggingPasteboard clearContents];
+    NSURL *absolute=[NSURL fileURLWithPath:url.path.stringByStandardizingPath].absoluteURL;
+    assert([drag.draggingPasteboard setString:absolute.absoluteString forType:NSPasteboardTypeFileURL]);
+    if (![[drag.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}] count])
+        NSLog(@"Drop readback failed, types=%@ url=%@",drag.draggingPasteboard.types,[drag.draggingPasteboard stringForType:NSPasteboardTypeFileURL]);
+    assert([(id<NSDraggingDestination>)view draggingEntered:(id)drag]==NSDragOperationCopy);
+    assert([(id<NSDraggingDestination>)view performDragOperation:(id)drag]);
+    [drag.draggingPasteboard releaseGlobally];
+}
 static void closeSheet(NSWindow *win) {
     [(NSButton *)waitFor(win,FolioString(@"action.close")) performClick:nil];
     settle();
@@ -126,9 +141,9 @@ int main(void) {
         assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
         assert(findView(win.contentView, ru ? @"Сохранить EPUB…" : @"Save EPUB…"));
         NSView *advanced=[controller valueForKey:@"advancedBody"];
-        NSButton *toggle=[controller valueForKey:@"advanced"];
+        NSButton *advancedToggle=[controller valueForKey:@"advanced"];
         assert(advanced.hidden && [[[controller valueForKey:@"fields"] allKeys] count]==2);
-        [toggle performClick:nil]; assert(!advanced.hidden); [toggle performClick:nil]; assert(advanced.hidden);
+        [advancedToggle performClick:nil]; assert(!advanced.hidden); [advancedToggle performClick:nil]; assert(advanced.hidden);
         assert(((NSButton *)[controller valueForKey:@"network"]).state==NSControlStateValueOn);
         NSMenu *app = [NSApp.mainMenu itemAtIndex:0].submenu;
         NSMenu *languages = [app itemWithTitle:FolioString(@"menu.language")].submenu;
@@ -158,7 +173,7 @@ int main(void) {
             [(NSButton *)waitFor(win,FolioString(@"action.cancel")) performClick:nil];
             settle();
         }
-        capture(win.contentView, @"main");
+        capture(win.contentView.superview, @"main");
         [app update];
         [app performActionForItemAtIndex:0];
         waitFor(win, FolioString(@"action.close"));
@@ -311,6 +326,34 @@ int main(void) {
         assert(thumbnail.image);
         [controller resetInput:nil];
         assert(!network.hidden && !title.enabled && advanced.hidden);
+        // Use the real drop destination, not a reconstruction of its selected state.
+        NSView *drop=[[controller valueForKey:@"path"] superview];
+        NSURL *sample=[NSURL fileURLWithPath:@"build/The Blue Atlas.epub"];
+        dropFile(drop,source);
+        for (int i=0;i<20 && (![[controller valueForKey:@"metadataReady"] boolValue] || [[controller valueForKey:@"scanning"] boolValue]);i++) settle();
+        assert([((NSButton *)[controller valueForKey:@"convert"]).title isEqual:FolioString(@"action.convert")]);
+        assert([((NSButton *)[controller valueForKey:@"convert"]) isEnabled]);
+        dropFile(drop,sample);
+        for (int i=0;i<20 && ![[controller valueForKey:@"metadataReady"] boolValue];i++) settle();
+        assert([title.stringValue isEqual:@"The Blue Atlas"] && title.enabled && thumbnail.image);
+        assert([((NSTextField *)[controller valueForKey:@"fields"][@"author"]).stringValue isEqual:@"E. Marlow"]);
+        assert([((NSButton *)[controller valueForKey:@"convert"]).title isEqual:FolioString(@"action.optimize")]);
+        assert(!((NSButton *)[controller valueForKey:@"clearInput"]).hidden && !((NSButton *)[controller valueForKey:@"clearInput"]).title.length);
+        capture(win.contentView.superview,@"loaded");
+        title.stringValue=@"A & B <3"; ((NSTextField *)[controller valueForKey:@"fields"][@"author"]).stringValue=@"J & M";
+        NSURL *edited=[NSURL fileURLWithPath:[NSString stringWithFormat:@"build/redesign-edited-%@.epub",FolioLanguage()]];
+        [NSFileManager.defaultManager removeItemAtURL:edited error:NULL];
+        [controller setWorking:YES]; job=[controller valueForKey:@"prepared"]; [controller setValue:job forKey:@"job"];
+        [controller runExport:sample to:edited cover:nil options:[controller exportOptions] job:job];
+        for (int i=0;i<40 && [[controller valueForKey:@"busy"] boolValue];i++) {
+            NSButton *accept=(id)findView(win.attachedSheet.contentView,FolioString(@"budget.save"));
+            if (accept) [accept performClick:nil]; settle();
+        }
+        assert([[controller valueForKey:@"last"] isEqual:edited]);
+        assert(!((NSButton *)[controller valueForKey:@"reveal"]).hidden);
+        [(NSButton *)[controller valueForKey:@"clearInput"] performClick:nil];
+        assert(![controller valueForKey:@"input"] && !thumbnail.image);
+        assert(!((NSButton *)[controller valueForKey:@"convert"]).enabled);
         assert(network.state == NSControlStateValueOff);
         assert([[[defaults arrayForKey:@"AppleLanguages"] firstObject] isEqual:@"ru"]);
         assert([[defaults persistentDomainForName:domain][@"FolioUILanguage"] isEqual:FolioLanguage()]);

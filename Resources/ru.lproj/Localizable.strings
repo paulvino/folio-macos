@@ -5,7 +5,7 @@
 "about.version" = "Версия %@ (сборка %@)";
 "action.cancel" = "Отмена";
 "action.close" = "Закрыть";
-"action.convert" = "Конвертировать в EPUB…";
+"action.convert" = "Конвертировать в EPUB";
 "action.copy" = "Скопировать";
 "action.delete" = "Удалить";
 "action.diagnostics" = "Диагностика…";
@@ -13,7 +13,7 @@
 "action.finder" = "В Finder";
 "action.next" = "Следующая";
 "action.ok" = "Понятно";
-"action.optimize" = "Оптимизировать EPUB…";
+"action.optimize" = "Оптимизировать EPUB";
 "action.save" = "Сохранить EPUB…";
 "action.skip" = "Пропустить";
 "advanced.title" = "Дополнительные настройки";
@@ -27,6 +27,8 @@
 "ao3.structure" = "Не удалось распознать структуру глав в HTML.";
 "archive.failed" = "Системный архиватор не смог собрать EPUB.";
 "book.author" = "Автор";
+"book.titleHint" = "Название книги";
+"book.authorHint" = "Имя автора";
 "book.details" = "Сведения о книге";
 "book.title" = "Название";
 "budget.change" = "Размер EPUB изменился с %lu до %lu байт.";
@@ -45,7 +47,7 @@
 "cover.corrupt" = "Обложка повреждена или расширение не совпадает с форматом.";
 "cover.dimensions" = "Из книги · %lu × %lu";
 "cover.format" = "Нужна обложка JPEG, PNG, AVIF, GIF или WebP.";
-"cover.formats" = "JPG, PNG";
+"cover.formats" = "JPG или PNG";
 "cover.gallery" = "Из книги…";
 "cover.galleryCount" = "Из книги (%lu)…";
 "cover.notFound" = "В HTML указана обложка, но изображение не найдено.";
@@ -53,7 +55,8 @@
 "cover.openError" = "Не удалось открыть обложку";
 "cover.read" = "Не удалось прочитать обложку (не более 30 МБ).";
 "cover.reset" = "Сбросить";
-"cover.title" = "Обложка (необязательно)";
+"cover.title" = "Обложка";
+"cover.optional" = "Необязательно";
 "cover.types" = "Выберите JPEG, PNG, AVIF, GIF или WebP.";
 "cover.unsupported" = "Не подходит для обложки";
 "cover.verify" = "Не удалось проверить обложку в EPUB. Книга не сохранена.";
@@ -173,7 +176,7 @@
 "input.choose" = "Выбрать файл…";
 "input.clear" = "Убрать выбранный файл";
 "input.formats" = "HTML или EPUB";
-"input.hint" = "Перетащите сюда HTML или EPUB";
+"input.hint" = "Перетащите сюда книгу";
 "input.required" = "Выберите книгу в HTML или файл EPUB";
 "link.active" = "Активная ссылка удалена.";
 "link.ambiguous" = "Не найден однозначный переход к метке «%@». Текст ссылки сохранен.";
@@ -298,16 +301,16 @@
 "status.exportFailed" = "Не удалось сохранить книгу.";
 "status.galleryError" = "Не удалось собрать галерею.";
 "status.metadata" = "Читаю сведения о книге…";
-"status.noImages" = "Можно сохранять · без изображений";
 "status.notes" = "Проверьте замечания к книге.";
-"status.ready" = "Можно сохранять";
+"status.readyHTML" = "Можно конвертировать";
+"status.readyEPUB" = "Можно оптимизировать";
 "status.review" = "Проверьте иллюстрации.";
 "status.saveCancelled" = "Сохранение отменено.";
 "status.saved" = "Сохранено · %@";
 "status.savings" = " · экономия %@";
 "status.search" = "Ищу иллюстрации…";
 "status.skipped" = "Галерея пропущена.";
-"status.start" = "Готово к работе";
+"status.start" = "Файл не выбран";
 "status.writeError" = "Не удалось сохранить файл.";
 "status.writing" = "Записываю файл…";
 "svg.active" = "Анимация или активное содержимое в SVG не поддерживаются. Используйте статичный SVG или PNG.";
