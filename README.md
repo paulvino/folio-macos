@@ -4,7 +4,7 @@
 
 A free Mac app for turning HTML text into EPUB books and making existing EPUB files smaller. Designed for reading on Kindle and other e-readers.
 
-**[Download Folio (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-24/Folio-1.10.0-24-universal.dmg)** · [All releases](https://github.com/paulvino/folio-macos/releases)
+**[Download Folio (DMG)](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-26/Folio-1.10.0-26-universal.dmg)** · [What’s new](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-26/NOTES.md) · [All releases](https://github.com/paulvino/folio-macos/releases)
 
 macOS 12 or later · Apple silicon and Intel.
 
@@ -12,7 +12,7 @@ macOS 12 or later · Apple silicon and Intel.
 
 - Convert supported HTML files to EPUB, preserving chapters, formatting and available illustrations.
 - Optimize existing EPUB books for a smaller file size.
-- Automatically detect the title and author of works; choose a cover from the book or your own image.
+- A simple workspace with a large book drop area, automatically detected title and author, and an optional cover from the book or your own image.
 - Export books up to 24 MB. Folio warns you if a book cannot safely fit.
 - English and Russian interface, in-app beta update checks and local diagnostics.
 
@@ -20,7 +20,7 @@ macOS 12 or later · Apple silicon and Intel.
 
 The app uses an ad hoc signature and has no Apple notarization. The DMG is unsigned. Gatekeeper may block the first launch. Build 21 appears as **Folio Beta**. From build 22, use **Folio**. Keep different editions in separate folders.
 
-1. Download the [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-24/Folio-1.10.0-24-universal.dmg) directly from GitHub using your browser. Avoid copies sent through messaging apps.
+1. Download the [DMG](https://github.com/paulvino/folio-macos/releases/download/beta-v1.10.0-26/Folio-1.10.0-26-universal.dmg) directly from GitHub using your browser. Avoid copies sent through messaging apps.
 2. Open the DMG, drag the app into Applications or a separate folder, eject the disk image, then open the installed app.
 3. If macOS warns that the developer cannot be verified, only if you trust the source and accept the risk, open **System Settings → Privacy & Security → Open Anyway** for Folio, then confirm. See [Apple's instructions](https://support.apple.com/en-us/102445).
 
