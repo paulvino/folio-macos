@@ -203,6 +203,16 @@ class Books(unittest.TestCase):
         d,op,nav=self.read();h=ET.fromstring(d['EPUB/chapter-0001.xhtml']);self.assertEqual(h.find('.//'+H+'a').get('href'),'https://example.invalid/page?q=1');span=h.find(".//*[@id='missing']");self.assertEqual(span.get('id'),'missing');self.assertIn('Изображение недоступно',span.text)
         self.assertNotIn(b's.css',d['EPUB/chapter-0001.xhtml'])
         self.html('<img alt="local" src="https://127.0.0.1/private">');self.runapp('--download-images','--allow-placeholders')
+    def test_source_language_and_hidden_metadata(self):
+        for attr, meta, expected in [('lang="fr-CA"','', 'fr-CA'), ('xml:lang="ru-RU"','', 'ru-RU'),
+                ('lang="en"','<meta name="dc.language" content="pt-BR">','pt-BR'),
+                ('lang="fr"','<meta name="dc.language" content="not a tag">','fr'),('','', 'und')]:
+            with self.subTest(attr=attr,meta=meta):
+                self.html('<p>Unchanged prose.</p>',meta+'<meta name="publisher" content="North"><meta name="description" content="A description">')
+                self.i.write_text(self.i.read_text().replace('lang="en"',attr))
+                self.runapp(); _,o,_=self.read()
+                for key,value in [('language',expected),('publisher','North'),('description','A description')]:
+                    self.assertEqual(o.findtext('.//'+DC+key),value)
     def test_ao3_metadata_and_language_default(self):
         self.html('<div class="meta group"><h2 class="heading">Первая</h2></div><div class="userstuff"><p align="center">1</p><h3><a rel="author">Переводчик</a></h3></div>',chaptered=True)
         self.runapp();d,op,nav=self.read();self.assertEqual([x.text for x in nav.iter(H+'a')],['Preface','Первая']);self.assertEqual(op.find('.//'+DC+'title').text,'Книга');self.assertEqual(op.find('.//'+DC+'creator').text,'Автор');self.assertEqual(op.find('.//'+DC+'language').text,'en')
@@ -314,7 +324,7 @@ class Books(unittest.TestCase):
         self.runapp('--cover',jpg);d,op,nav=self.read();self.assertTrue(d['EPUB/cover.jpg'].startswith(b'\xff\xd8'));self.assertLess(len(d['EPUB/cover.jpg']),jpg.stat().st_size)
     def test_reject_generic_saved_web_and_corrupt_local(self):
         self.i.write_text('<html><head><title>Saved</title></head><body><div id="workskin"><div id="chapters"><p>Not a download</p></div></div></body></html>')
-        self.o.write_bytes(b'old');r=self.runapp('--download-images',ok=False);self.assertIn('Download',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')
+        self.o.write_bytes(b'old');r=self.runapp('--download-images',ok=False);self.assertIn('HTML',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')
         self.pic.write_bytes(png()[:31]);self.html('<img src="рисунки/тест%201.png" alt="damage">')
         r=self.runapp(ok=False);self.assertIn('Damaged image',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')
     def test_link_to_stripped_element_is_not_silently_emitted(self):

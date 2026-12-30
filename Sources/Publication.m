@@ -5,6 +5,10 @@
 static void check(BOOL condition) {
     if (!condition) fail(FolioString(@"epub.structure"));
 }
+static const xmlChar *DCURI = BAD_CAST "http://purl.org/dc/elements/1.1/";
+static BOOL isDC(xmlNodePtr node) {
+    return node && node->ns && xmlStrEqual(node->ns->href,DCURI);
+}
 static NSArray *tokens(NSString *value) {
     NSMutableArray *parts = [[value componentsSeparatedByCharactersInSet:
                               NSCharacterSet.whitespaceAndNewlineCharacterSet] mutableCopy];
@@ -551,7 +555,7 @@ static BOOL reflowChapter(xmlNodePtr root) {
                 if (([get(n,@"property") hasSuffix:@":layout"] && ![trim(contents(n)) isEqual:@"reflowable"]) ||
                     ([get(n,@"name") isEqual:@"fixed-layout"] && ![get(n,@"content") isEqual:@"false"]))
                     fail(FolioString(@"epub.layout"));
-            } else {
+            } else if (isDC(n)) {
                 NSString *field = [t isEqual:@"creator"] ? @"author" : t;
                 if (!meta[field]) meta[field] = trim(contents(n));
             }
@@ -786,12 +790,46 @@ static BOOL reflowChapter(xmlNodePtr root) {
     return [self saveCopy:url engine:[BookEngine new] cover:cover remove:remove error:error];
 }
 - (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error {
+    return [self saveCopy:url engine:engine cover:cover remove:remove metadata:nil error:error];
+}
+- (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove metadata:(NSDictionary *)overrides error:(NSError **)error {
     @try {
         check(url.isFileURL && [url.pathExtension.lowercaseString isEqual:@"epub"] && !(remove && cover));
         engine.rasterSources = [NSMutableDictionary dictionary];
         BOOL edit = cover || (remove && _hasCover);
         NSDictionary *files = edit ? [self edited:cover engine:engine] : _files;
         NSMutableDictionary *result = [files mutableCopy];
+        NSMutableDictionary *changes=[NSMutableDictionary dictionary];
+        for (NSString *key in @[@"title",@"author"]) {
+            NSString *v=overrides[key];
+            if (v && ![trim(v) isEqual:(_metadata[key] ?: @"")]) {
+                // Refined primary nodes must not be deleted or lose their identifier.
+                if (!trim(v).length) fail(FolioString(@"epub.blankField"));
+                changes[[key isEqual:@"author"]?@"creator":key]=trim(v);
+            }
+        }
+        if (changes.count) readXML(files[_package],@"package",^(xmlNodePtr root) {
+            xmlNodePtr md=direct(root,@"metadata"); check(md!=NULL);
+            for (NSString *key in changes) {
+                xmlNodePtr node=NULL;
+                for (xmlNodePtr n=md->children;n;n=n->next)
+                    if (isDC(n) && [tag(n) isEqual:key]) { node=n; break; }
+                if (!node) {
+                    xmlNsPtr ns=xmlSearchNsByHref(root->doc,md,DCURI);
+                    if (!ns) {
+                        NSString *prefix=@"dc"; NSUInteger index=0;
+                        while (xmlSearchNs(root->doc,md,BAD_CAST prefix.UTF8String))
+                            prefix=[NSString stringWithFormat:@"dc%lu",(unsigned long)++index];
+                        ns=xmlNewNs(md,DCURI,BAD_CAST prefix.UTF8String);
+                    }
+                    check(ns!=NULL); node=xmlNewChild(md,ns,BAD_CAST key.UTF8String,NULL); check(node!=NULL);
+                }
+                check(!xmlFirstElementChild(node));
+                xmlNodeSetContent(node,NULL);
+                check(xmlAddChild(node,xmlNewText(BAD_CAST [changes[key] UTF8String]))!=NULL);
+            }
+            result[self->_package]=serialize(root);
+        });
         for (NSString *path in _readingOrder) @autoreleasepool {
             [engine validateCancelled];
             readXML(files[path],@"html",^(xmlNodePtr root) {

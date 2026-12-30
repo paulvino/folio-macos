@@ -230,7 +230,7 @@ static NSUInteger chapterCount(NSArray *parts) {
         [self indexParts];
         if (!trim(m[@"title"]).length)
             m[@"title"] = edition[@"rootTitle"];
-        NSString *lang = [m[@"language"] isEqual:@"ru"] ? @"ru" : @"en";
+        NSString *lang = FolioBookLanguage(m[@"language"]) ?: @"und";
         m[@"language"] = lang;
         NSString *uuid = [@"urn:uuid:" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
         xmlNodePtr root = xmlDocGetRootElement(xml);

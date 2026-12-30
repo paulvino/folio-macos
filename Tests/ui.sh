@@ -12,7 +12,8 @@ from test_folio import Books
 b = Books()
 b.setUp()
 b.html('<p>Synthetic text<img alt="Sample"></p>')
-shutil.copyfile(b.i, 'build/synthetic.html')
+from pathlib import Path
+Path('build/synthetic.html').write_text(b.i.read_text().replace('lang="en"','lang="fr-CA"'))
 from test_budget import make, noise
 from pathlib import Path
 # A new cover overflows this input until duplicate assets are merged.
@@ -43,10 +44,10 @@ done
 
 python3 - <<'PY'
 import zipfile, xml.etree.ElementTree as ET
-for interface, book in [('en','ru'), ('ru','en')]:
+for interface, book in [('en','fr-CA'), ('ru','fr-CA')]:
     with zipfile.ZipFile(f'build/{interface}.epub') as z:
         opf = ET.fromstring(z.read('EPUB/content.opf'))
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}language') == book
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}title') == 'Synthetic title'
-print('EPUB metadata after switches: UI en/book ru, UI ru/book en OK')
+print('EPUB metadata after switches: source fr-CA retained under both interfaces OK')
 PY

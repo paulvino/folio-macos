@@ -10,5 +10,6 @@
 + (NSDictionary *)mergeDuplicates:(NSDictionary *)files types:(NSDictionary *)types;
 + (NSDictionary *)inspectFiles:(NSDictionary *)files;
 - (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error;
+- (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove metadata:(NSDictionary *)overrides error:(NSError **)error;
 - (BOOL)saveCopy:(NSURL *)url cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error;
 @end

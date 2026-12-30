@@ -15,18 +15,30 @@ static NSColor *ink(void) { return [NSColor colorWithRed:.12 green:.18 blue:.24 
 }
 @end
 @interface DropCard : Paper
+@property BOOL dashed;
+@property BOOL hovering;
 @property(copy) void (^dropped)(NSURL *);
 @end
 @implementation DropCard
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)s {
-    return ([s.draggingPasteboard canReadObjectForClasses:@[ NSURL.class ]
-                                                  options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}])
-               ? NSDragOperationCopy
-               : NSDragOperationNone;
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    if (!self.dashed) return;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,1.2,1.2) xRadius:12 yRadius:12];
+    CGFloat dash[] = {5,4}; [path setLineDash:dash count:2 phase:0]; path.lineWidth = self.hovering ? 2 : 1.2;
+    [[NSColor colorWithRed:.45 green:.68 blue:.9 alpha:1] setStroke]; [path stroke];
 }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)s {
+    NSArray *urls = [s.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    self.hovering = urls.count == 1;
+    [self setNeedsDisplay:YES];
+    return self.hovering ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)s { self.hovering=NO; [self setNeedsDisplay:YES]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)s {
     NSArray *a = [s.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
                                                      options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    self.hovering=NO; [self setNeedsDisplay:YES];
     if (a.count != 1)
         return NO;
     if (self.dropped)
@@ -99,17 +111,23 @@ static void paint(NSView *v, NSColor *c, CGFloat radius) {
 @property(strong) NSURL *input, *cover, *last;
 @property(strong) NSTextField *path, *coverLabel, *status;
 @property(strong) NSDictionary<NSString *, NSTextField *> *fields;
-@property(strong) NSButton *convert, *choose, *selectCover, *clear, *reveal;
+@property(strong) NSButton *convert, *choose, *selectCover, *reveal, *advanced;
+@property(strong) Paper *advancedBody, *footer;
+@property(strong) NSTextField *fileInfo;
+@property(strong) NSImageView *coverGlyph, *statusGlyph;
+@property(strong) NSMenu *coverMenu;
+@property(strong) NSMenuItem *clear;
+@property long long sourceBytes;
+@property long long savedBytes;
 @property NSOperationQueue *metadataQueue;
 @property BOOL busy, scanning, metadataReady;
 @property FolioImageJob *prepared, *coverOwner;
 @property NSArray<FolioPicture *> *pictures;
-@property NSButton *galleryButton, *noCover;
+@property NSMenuItem *galleryButton, *noCover;
 @property Publication *publication;
 @property BOOL epubInput, removeCover;
 @property NSUInteger loadSeq, exportSeq;
 @property(strong) NSProgressIndicator *conversionProgress;
-@property(strong) NSPopUpButton *lang;
 @property(strong) NSButton *clearInput, *network, *replacementButton, *cancelExport;
 @property(strong) NSURL *replacementDir;
 @property(strong) FolioImageJob *job;
@@ -305,7 +323,7 @@ static NSScrollView *reportView(NSString *value) {
 }
 
 - (BOOL)hasBookSelection {
-    if (self.input || self.cover || self.removeCover || self.replacementDir || self.lang.indexOfSelectedItem > 0)
+    if (self.input || self.cover || self.removeCover || self.replacementDir)
         return YES;
     for (NSTextField *field in self.fields.allValues)
         if (field.stringValue.length || field.currentEditor.string.length)
@@ -486,9 +504,9 @@ static NSScrollView *reportView(NSString *value) {
     // Update existing controls in place, including the field editor's underlying
     // controls. Never reload the book, restart a scan or select another language.
     refreshLabels(self.win.contentView);
-    [self.lang setAccessibilityLabel:FolioString(@"book.language")];
-    [self.lang itemAtIndex:0].title = FolioString(@"book.english");
-    [self.lang itemAtIndex:1].title = FolioString(@"book.russian");
+    [self refreshBookCard];
+    [self syncCoverActions];
+    [self updateAdvanced];
     self.conversionProgress.accessibilityLabel = FolioString(@"progress.label");
     self.network.title = FolioString(@"network.label");
     self.networkHint.toolTip = self.network.toolTip = FolioString(@"network.help");
@@ -510,7 +528,7 @@ static NSScrollView *reportView(NSString *value) {
     }
     self.status.toolTip = nil;
     if (!self.reveal.hidden) {
-        self.status.stringValue = fmtName(self.last.lastPathComponent);
+        [self showSaved];
         self.status.toolTip = self.last.path;
     }
 }
@@ -570,115 +588,90 @@ static NSScrollView *reportView(NSString *value) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [FolioLog reports:nil]; // Apply retention even on launches without conversion.
     });
-    self.win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 656, 635)
-                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                     NSWindowStyleMaskMiniaturizable
-                                             backing:NSBackingStoreBuffered
-                                               defer:NO];
-    self.win.title = @"Folio";
-    self.win.delegate = self;
-    self.win.releasedWhenClosed = NO;
+    const CGFloat width = 762, height = 560;
+    self.win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:NO];
+    self.win.title = @"Folio"; self.win.delegate = self; self.win.releasedWhenClosed = NO;
     self.win.appearance = NSApp.appearance;
-    Paper *v = [[Paper alloc] initWithFrame:NSMakeRect(0, 0, 656, 635)];
-    self.win.contentView = v;
-    paint(v, [NSColor colorWithWhite:.986 alpha:1], 0);
-    NSTextField *ey =
-        label(v, @"home.brand", 10, NSFontWeightBold, NSMakeRect(28, 20, 560, 16));
-    ey.textColor = [NSColor colorWithRed:.20 green:.43 blue:.62 alpha:1];
-    label(v, @"home.title", 28, NSFontWeightBold, NSMakeRect(26, 41, 600, 39));
-    label(v, @"home.hint", 13, NSFontWeightRegular, NSMakeRect(28, 84, 600, 21));
-    DropCard *drop = [[DropCard alloc] initWithFrame:NSMakeRect(28, 119, 600, 78)];
-    paint(drop, [NSColor colorWithRed:.91 green:.955 blue:.99 alpha:1], 12);
-    drop.layer.borderColor = [NSColor colorWithRed:.71 green:.85 blue:.95 alpha:1].CGColor;
-    drop.layer.borderWidth = 1;
-    [v addSubview:drop];
-    [drop registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
-    __weak Controller *weak = self;
-    drop.dropped = ^(NSURL *u) {
-        [weak load:u];
-    };
-    label(drop, @"input.title", 14, NSFontWeightSemibold, NSMakeRect(16, 14, 435, 23));
-    self.path = label(drop, @"input.hint", 12, NSFontWeightRegular,
-                      NSMakeRect(16, 42, 340, 19));
-    self.choose = button(drop, @"input.choose", self, @selector(open:), NSMakeRect(358, 22, 130, 32));
-    self.clearInput = button(drop, @"input.clear", self, @selector(resetInput:), NSMakeRect(496, 22, 94, 32));
-    self.clearInput.enabled = NO;
-    label(v, @"book.details", 17, NSFontWeightBold, NSMakeRect(28, 216, 500, 24));
-    self.fields = @{
-        @"title" : field(v, @"book.title", 28, 250, 375),
-        @"author" : field(v, @"book.author", 28, 311, 290),
-        @"publisher" : field(v, @"book.publisher", 334, 311, 294),
-        @"description" : field(v, @"book.description", 28, 372, 600)
-    };
-    label(v, @"book.language", 12, NSFontWeightSemibold, NSMakeRect(419, 250, 209, 18));
-    self.lang = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(419, 270, 209, 29) pullsDown:NO];
-    [self.lang setAccessibilityLabel:FolioString(@"book.language")];
-    [v addSubview:self.lang];
-    for (NSArray *p in @[ @[ FolioString(@"book.english"), @"en" ], @[ FolioString(@"book.russian"), @"ru" ] ]) {
-        [self.lang addItemWithTitle:p[0]];
-        self.lang.lastItem.representedObject = p[1];
+    Paper *v = [[Paper alloc] initWithFrame:NSMakeRect(0,0,width,height)];
+    self.win.contentView = v; paint(v,[NSColor colorWithWhite:.992 alpha:1],0);
+    label(v, @"home.title", 24, NSFontWeightSemibold, NSMakeRect(30,18,700,34));
+    DropCard *drop = [[DropCard alloc] initWithFrame:NSMakeRect(30,65,702,193)];
+    drop.dashed=YES; paint(drop,[NSColor colorWithRed:.954 green:.977 blue:1 alpha:1],12);
+    [v addSubview:drop]; [drop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    __weak Controller *weak=self;
+    drop.dropped=^(NSURL *u){ [weak load:u]; };
+    NSImageView *bookIcon=[[NSImageView alloc] initWithFrame:NSMakeRect(326,22,50,43)];
+    bookIcon.image=[NSImage imageWithSystemSymbolName:@"book" accessibilityDescription:nil];
+    bookIcon.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:35 weight:NSFontWeightRegular];
+    bookIcon.contentTintColor=blue(); [drop addSubview:bookIcon];
+    self.path=label(drop,@"input.hint",20,NSFontWeightSemibold,NSMakeRect(50,74,602,28));
+    self.path.alignment=NSTextAlignmentCenter;
+    self.fileInfo=label(drop,@"input.formats",13,NSFontWeightRegular,NSMakeRect(45,105,612,21));
+    self.fileInfo.alignment=NSTextAlignmentCenter; self.fileInfo.textColor=NSColor.secondaryLabelColor;
+    self.choose=button(drop,@"input.choose",self,@selector(open:),NSMakeRect(265,139,172,33));
+    self.clearInput=button(drop,@"input.clear",self,@selector(resetInput:),NSMakeRect(658,10,32,28));
+    self.clearInput.bordered=NO;
+    self.clearInput.image=[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:nil];
+    self.clearInput.imagePosition=NSImageOnly; self.clearInput.contentTintColor=NSColor.secondaryLabelColor;
+    self.clearInput.hidden=YES;
+    label(v,@"book.details",18,NSFontWeightSemibold,NSMakeRect(30,277,360,25));
+    self.fields=@{@"title":field(v,@"book.title",31,315,385), @"author":field(v,@"book.author",31,377,385)};
+    for (NSTextField *f in self.fields.allValues) f.enabled=NO;
+    label(v,@"cover.title",15,NSFontWeightSemibold,NSMakeRect(455,285,276,24));
+    DropCard *card=[[DropCard alloc] initWithFrame:NSMakeRect(454,318,277,108)];
+    [v addSubview:card]; [card registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    card.dropped=^(NSURL *url){[weak useCover:url];};
+    Paper *thumb=[[Paper alloc] initWithFrame:NSMakeRect(2,2,70,91)]; [card addSubview:thumb];
+    paint(thumb,[NSColor colorWithRed:.957 green:.973 blue:.99 alpha:1],6);
+    thumb.layer.borderWidth=1; thumb.layer.borderColor=[NSColor colorWithWhite:.84 alpha:1].CGColor;
+    self.coverGlyph=[[NSImageView alloc] initWithFrame:NSMakeRect(17,25,36,36)];
+    self.coverGlyph.image=[NSImage imageWithSystemSymbolName:@"photo" accessibilityDescription:nil];
+    self.coverGlyph.contentTintColor=blue(); [thumb addSubview:self.coverGlyph];
+    self.coverPreview=[[NSImageView alloc] initWithFrame:NSInsetRect(thumb.bounds,2,2)];
+    self.coverPreview.imageScaling=NSImageScaleProportionallyUpOrDown; [thumb addSubview:self.coverPreview];
+    self.coverLabel=label(card,@"cover.auto",12,NSFontWeightMedium,NSMakeRect(85,5,188,19));
+    NSTextField *kinds=label(card,@"cover.formats",11,NSFontWeightRegular,NSMakeRect(85,28,187,17));
+    kinds.textColor=NSColor.secondaryLabelColor;
+    self.selectCover=button(card,@"cover.choose",self,@selector(showCoverActions:),NSMakeRect(81,55,194,30));
+    self.coverMenu=[NSMenu new]; self.coverMenu.autoenablesItems=NO;
+    for (NSArray *pair in @[@[@"cover.browse",NSStringFromSelector(@selector(pickCover:))],
+        @[@"cover.gallery",NSStringFromSelector(@selector(showGallery:))],@[@"cover.reset",NSStringFromSelector(@selector(clearCover:))],
+        @[@"epub.none",NSStringFromSelector(@selector(unassign:))]]) {
+        NSMenuItem *item=[self.coverMenu addItemWithTitle:FolioString(pair[0]) action:NSSelectorFromString(pair[1]) keyEquivalent:@""];
+        item.representedObject=pair[0]; item.target=self;
     }
-    DropCard *coverCard = [[DropCard alloc] initWithFrame:NSMakeRect(28, 424, 600, 63)];
-    paint(coverCard, [NSColor colorWithRed:.94 green:.972 blue:.994 alpha:1], 9);
-    [v addSubview:coverCard];
-    [coverCard registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
-    coverCard.dropped = ^(NSURL *u) {
-        [weak useCover:u];
-    };
-    self.coverPreview = [[NSImageView alloc] initWithFrame:NSMakeRect(196, 5, 42, 53)];
-    self.coverPreview.imageScaling = NSImageScaleProportionallyUpOrDown;
-    [coverCard addSubview:self.coverPreview];
-    label(coverCard, @"cover.title", 12, NSFontWeightSemibold, NSMakeRect(12, 9, 100, 18));
-    self.coverLabel = label(coverCard, @"cover.auto", 12,
-                            NSFontWeightRegular, NSMakeRect(12, 31, 182, 22));
-    self.galleryButton = button(coverCard, @"cover.gallery", self, @selector(showGallery:),
-                                NSMakeRect(240, 16, 136, 31));
-    self.galleryButton.enabled = NO;
-    self.selectCover =
-        button(coverCard, @"cover.browse", self, @selector(pickCover:), NSMakeRect(383, 16, 110, 31));
-    self.clear = button(coverCard, @"cover.reset", self, @selector(clearCover:), NSMakeRect(500, 16, 93, 31));
-    self.clear.enabled = NO;
-    self.noCover = button(v, @"epub.none", self, @selector(unassign:), NSMakeRect(26,495,218,30));
-    self.noCover.hidden = YES;
-    self.network = [NSButton checkboxWithTitle:FolioString(@"network.label")
-                                        target:self
-                                        action:@selector(scanPictures:)];
-    self.network.frame = NSMakeRect(30, 500, 406, 23);
-    self.network.toolTip =
-        FolioString(@"network.help");
-    self.network.state = NSControlStateValueOn;
-    [v addSubview:self.network];
-    self.replacementButton =
-        button(v, @"folder.choose", self, @selector(pickReplacements:), NSMakeRect(429, 496, 200, 30));
-    self.replacementButton.toolTip =
-        FolioString(@"folder.help");
-    NSTextField *layout =
-        label(v, @"network.hint", 12, NSFontWeightRegular, NSMakeRect(31, 525, 560, 22));
-    self.networkHint = layout;
-    layout.toolTip = self.network.toolTip;
-    NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(28, 555, 600, 1)];
-    sep.boxType = NSBoxSeparator;
-    [v addSubview:sep];
-    self.conversionProgress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(29, 585, 16, 16)];
-    self.conversionProgress.style = NSProgressIndicatorStyleSpinning;
-    self.conversionProgress.controlSize = NSControlSizeSmall;
-    self.conversionProgress.indeterminate = YES;
-    self.conversionProgress.displayedWhenStopped = NO;
-    self.conversionProgress.hidden = YES;
-    [self.conversionProgress setAccessibilityLabel:FolioString(@"progress.label")];
-    [v addSubview:self.conversionProgress];
-    self.status =
-        label(v, @"status.start", 12, NSFontWeightRegular, NSMakeRect(52, 576, 255, 36));
-    self.status.maximumNumberOfLines = 2;
-    self.status.lineBreakMode = NSLineBreakByWordWrapping;
-    self.reveal = button(v, @"action.finder", self, @selector(reveal:), NSMakeRect(316, 572, 87, 36));
-    self.reveal.hidden = YES;
-    self.cancelExport = button(v, @"action.cancel", self, @selector(cancelExport:), NSMakeRect(310, 572, 98, 36));
-    self.cancelExport.hidden = YES;
-    self.convert = button(v, @"action.save", self, @selector(save:), NSMakeRect(420, 571, 210, 39));
-    self.convert.bezelColor = blue();
-    self.convert.keyEquivalent = @"\r";
-    self.convert.enabled = NO;
+    self.galleryButton=[self.coverMenu itemAtIndex:1]; self.clear=[self.coverMenu itemAtIndex:2];
+    self.noCover=[self.coverMenu itemAtIndex:3]; self.galleryButton.enabled=NO; self.clear.enabled=NO; self.noCover.hidden=YES;
+    NSBox *sep=[[NSBox alloc] initWithFrame:NSMakeRect(30,449,702,1)]; sep.boxType=NSBoxSeparator; [v addSubview:sep];
+    self.advanced=button(v,@"advanced.title",self,@selector(toggleAdvanced:),NSMakeRect(26,457,320,31));
+    self.advanced.bordered=NO; self.advanced.alignment=NSTextAlignmentLeft; self.advanced.imagePosition=NSImageLeft;
+    self.advancedBody=[[Paper alloc] initWithFrame:NSMakeRect(31,499,698,67)]; [v addSubview:self.advancedBody];
+    self.advancedBody.hidden=YES;
+    self.network=[NSButton checkboxWithTitle:FolioString(@"network.label") target:self action:@selector(scanPictures:)];
+    self.network.frame=NSMakeRect(0,1,421,23); self.network.state=NSControlStateValueOn;
+    self.network.toolTip=FolioString(@"network.help"); [self.advancedBody addSubview:self.network];
+    self.replacementButton=button(self.advancedBody,@"folder.choose",self,@selector(pickReplacements:),NSMakeRect(460,0,237,30));
+    self.networkHint=label(self.advancedBody,@"network.hint",11,NSFontWeightRegular,NSMakeRect(3,34,692,30));
+    self.networkHint.textColor=NSColor.secondaryLabelColor; self.networkHint.toolTip=self.network.toolTip;
+    self.footer=[[Paper alloc] initWithFrame:NSMakeRect(0,499,width,61)]; [v addSubview:self.footer];
+    NSBox *line=[[NSBox alloc] initWithFrame:NSMakeRect(30,0,702,1)]; line.boxType=NSBoxSeparator; [self.footer addSubview:line];
+    self.statusGlyph=[[NSImageView alloc] initWithFrame:NSMakeRect(33,22,15,15)];
+    [self.footer addSubview:self.statusGlyph];
+    self.conversionProgress=[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(32,22,16,16)];
+    self.conversionProgress.style=NSProgressIndicatorStyleSpinning; self.conversionProgress.controlSize=NSControlSizeSmall;
+    self.conversionProgress.indeterminate=YES; self.conversionProgress.displayedWhenStopped=NO;
+    self.conversionProgress.hidden=YES; self.conversionProgress.accessibilityLabel=FolioString(@"progress.label");
+    [self.footer addSubview:self.conversionProgress];
+    self.status=label(self.footer,@"status.start",13,NSFontWeightRegular,NSMakeRect(58,13,323,38));
+    self.status.maximumNumberOfLines=2; self.status.lineBreakMode=NSLineBreakByWordWrapping;
+    self.reveal=button(self.footer,@"action.finder",self,@selector(reveal:),NSMakeRect(382,13,140,34));
+    self.cancelExport=button(self.footer,@"action.cancel",self,@selector(cancelExport:),NSMakeRect(377,13,151,34));
+    self.reveal.hidden=self.cancelExport.hidden=YES;
+    self.convert=button(self.footer,@"action.save",self,@selector(save:),NSMakeRect(534,11,200,38));
+    self.convert.bezelColor=blue(); self.convert.keyEquivalent=@"\r"; self.convert.enabled=NO;
+    [self refreshBookCard]; [self syncCoverActions]; [self updateAdvanced]; [self showStatus:@"status.start"];
     [self.win center];
     [self.win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -797,6 +790,47 @@ static NSScrollView *reportView(NSString *value) {
         }
     }];
 }
+- (void)refreshBookCard {
+    BOOL loaded=self.input!=nil;
+    self.path.stringValue=loaded?self.input.lastPathComponent:FolioString(@"input.hint");
+    self.fileInfo.stringValue=loaded?[NSString stringWithFormat:@"%@ · %@",self.input.pathExtension.uppercaseString,
+        [NSByteCountFormatter stringFromByteCount:self.sourceBytes countStyle:NSByteCountFormatterCountStyleFile]]:FolioString(@"input.formats");
+    self.clearInput.hidden=!loaded; self.clearInput.toolTip=FolioString(@"input.clear"); self.clearInput.accessibilityLabel=self.clearInput.toolTip;
+    self.convert.title=FolioString(loaded ? (self.epubInput?@"action.optimize":@"action.convert") : @"action.save");
+}
+- (void)syncCoverActions {
+    self.coverGlyph.hidden=self.coverPreview.image!=nil;
+    self.selectCover.title=FolioString((self.cover || self.coverPreview.image || self.publication.hasCover) ? @"cover.change" : @"cover.choose");
+    for (NSMenuItem *item in self.coverMenu.itemArray) item.title=FolioString(item.representedObject);
+    if (self.pictures.count) self.galleryButton.title=[NSString stringWithFormat:FolioString(@"cover.galleryCount"),(unsigned long)self.pictures.count];
+}
+- (void)showCoverActions:(id)sender {
+    if (self.busy) return;
+    if (!self.pictures.count && !self.cover && !self.epubInput) { [self pickCover:sender]; return; }
+    [self syncCoverActions];
+    [self.coverMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(self.selectCover.bounds)+2) inView:self.selectCover];
+}
+- (void)updateAdvanced {
+    self.advanced.image=[NSImage imageWithSystemSymbolName:self.advancedBody.hidden?@"chevron.right":@"chevron.down" accessibilityDescription:nil];
+    self.advanced.accessibilityValue=@(!self.advancedBody.hidden);
+}
+- (void)toggleAdvanced:(id)sender {
+    BOOL opening=self.advancedBody.hidden;
+    CGFloat delta=opening?74:-74; NSRect r=self.win.frame;
+    r.origin.y-=delta; r.size.height+=delta;
+    [self.win setFrame:r display:YES];
+    self.advancedBody.hidden=!opening; [self.footer setFrameOrigin:NSMakePoint(0,opening?573:499)];
+    [self updateAdvanced];
+}
+- (void)showSaved {
+    NSString *size=[NSByteCountFormatter stringFromByteCount:self.savedBytes countStyle:NSByteCountFormatterCountStyleFile];
+    self.status.stringValue=[NSString stringWithFormat:FolioString(@"status.saved"),size];
+    if (self.epubInput && self.sourceBytes>self.savedBytes)
+        self.status.stringValue=[self.status.stringValue stringByAppendingFormat:FolioString(@"status.savings"),
+            [NSByteCountFormatter stringFromByteCount:self.sourceBytes-self.savedBytes countStyle:NSByteCountFormatterCountStyleFile]];
+    self.statusGlyph.image=[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:nil];
+    self.statusGlyph.contentTintColor=NSColor.systemGreenColor;
+}
 - (void)forgetPictures {
     [self.prepared cancel];
     self.prepared = nil;
@@ -896,8 +930,6 @@ static NSScrollView *reportView(NSString *value) {
     self.publication = nil;
     self.network.hidden = self.replacementButton.hidden = epub;
     self.noCover.hidden = !epub;
-    self.lang.enabled = !epub;
-    if (self.lang.numberOfItems > 2) [self.lang removeItemAtIndex:2];
     self.networkHint.stringValue = FolioString(epub ? @"epub.offline" : @"network.hint");
     self.networkHint.toolTip = epub ? nil : self.network.toolTip;
 }
@@ -907,6 +939,7 @@ static NSScrollView *reportView(NSString *value) {
                     self.publication && !self.publication.hasCover ? @"epub.absent" : @"epub.keep";
     self.coverLabel.stringValue = FolioString(key);
     self.clear.enabled = self.removeCover;
+    [self syncCoverActions];
 }
 - (void)unassign:(id)sender {
     if (!self.epubInput || self.busy) return;
@@ -933,9 +966,7 @@ static NSScrollView *reportView(NSString *value) {
             self.publication = book;
             for (NSString *key in self.fields)
                 self.fields[key].stringValue = book.metadata[key] ?: @"";
-            NSString *language = book.metadata[@"language"];
-            [self.lang.menu addItemWithTitle:language.length ? language : @"–" action:nil keyEquivalent:@""];
-            [self.lang selectItemAtIndex:2];
+            for (NSTextField *f in self.fields.allValues) f.enabled=YES;
             self.prepared = [FolioImageJob new];
             self.pictures = book.pictures;
             if (!self.cover) [self showOriginalCover];
@@ -963,6 +994,8 @@ static NSScrollView *reportView(NSString *value) {
     [self clearCover:nil];
     NSUInteger seq = ++self.loadSeq;
     self.input = u;
+    self.sourceBytes = [[[NSFileManager defaultManager] attributesOfItemAtPath:u.path error:NULL] fileSize];
+    [self refreshBookCard];
     self.clearInput.enabled = YES;
     self.cover = nil;
     self.last = nil;
@@ -976,7 +1009,6 @@ static NSScrollView *reportView(NSString *value) {
     for (NSTextField *f in self.fields.allValues)
         f.stringValue = @"";
     self.fields[@"title"].stringValue = u.lastPathComponent.stringByDeletingPathExtension;
-    [self.lang selectItemAtIndex:0];
     [self setReplacementFolder:nil];
     self.convert.enabled = NO;
     for (NSTextField *f in self.fields.allValues)
@@ -1029,6 +1061,7 @@ static NSScrollView *reportView(NSString *value) {
     [self configureInput:NO];
     ++self.loadSeq;
     self.input = nil;
+    [self refreshBookCard];
     self.last = nil;
     self.clearInput.enabled = NO;
     self.path.stringValue = FolioString(@"input.hint");
@@ -1037,9 +1070,8 @@ static NSScrollView *reportView(NSString *value) {
     self.status.toolTip = nil;
     for (NSTextField *f in self.fields.allValues) {
         f.stringValue = @"";
-        f.enabled = YES;
+        f.enabled = NO;
     }
-    [self.lang selectItemAtIndex:0];
     [self setReplacementFolder:nil];
     [self clearCover:nil];
     self.reveal.hidden = YES;
@@ -1150,6 +1182,7 @@ static NSScrollView *reportView(NSString *value) {
     self.coverLabel.stringValue = u.lastPathComponent;
     self.coverLabel.toolTip = u.path;
     self.clear.enabled = YES;
+    [self syncCoverActions];
     return YES;
 }
 - (void)clearCover:(id)s {
@@ -1161,16 +1194,20 @@ static NSScrollView *reportView(NSString *value) {
     self.coverLabel.stringValue = FolioString(@"cover.auto");
     self.clear.enabled = NO;
     if (self.epubInput) [self showOriginalCover];
+    [self syncCoverActions];
 }
 - (void)reveal:(id)s {
     if (self.last)
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ self.last ]];
 }
 - (void)showStatus:(NSString *)key {
+    self.statusGlyph.image=[NSImage imageWithSystemSymbolName:([key isEqual:@"status.ready"] || [key isEqual:@"status.noImages"]) ? @"checkmark.circle.fill" : @"circle.fill" accessibilityDescription:nil];
+    self.statusGlyph.contentTintColor=([key isEqual:@"status.ready"] || [key isEqual:@"status.noImages"]) ? NSColor.systemGreenColor : [NSColor colorWithWhite:.73 alpha:1];
     self.status.identifier = key;
     self.status.stringValue = FolioString(key);
 }
 - (void)setConverting:(BOOL)b {
+    self.statusGlyph.hidden=b;
     if (b) {
         self.conversionProgress.hidden = NO;
         [self.conversionProgress startAnimation:nil];
@@ -1182,15 +1219,14 @@ static NSScrollView *reportView(NSString *value) {
 - (void)setWorking:(BOOL)b {
     self.busy = b;
     self.galleryButton.enabled = !b && self.pictures.count > 0;
-    self.choose.enabled = self.selectCover.enabled = self.lang.enabled = self.network.enabled =
+    self.choose.enabled = self.selectCover.enabled = self.network.enabled =
         self.replacementButton.enabled = !b;
     self.noCover.enabled = !b;
-    self.lang.enabled = !b && !self.epubInput;
     self.clear.enabled = !b && (self.cover != nil || self.removeCover);
     self.clearInput.enabled = !b && self.input != nil;
     self.convert.enabled = !b && self.input != nil;
     for (NSTextField *f in self.fields.allValues)
-        f.enabled = !b && !self.epubInput;
+        f.enabled = !b && self.metadataReady;
     if (!b) {
         [self setConverting:NO];
         self.cancelExport.hidden = YES;
@@ -1308,7 +1344,7 @@ static NSScrollView *reportView(NSString *value) {
         if (publication) {
             engine.journal = [FolioLog new];
             [engine.journal stage:FExport];
-            if (![publication saveCopy:dest engine:engine cover:cover remove:remove error:&error])
+            if (![publication saveCopy:dest engine:engine cover:cover remove:remove metadata:options.metadata error:&error])
                 [engine.journal finish:job.cancelled ? FCancel : FError];
             notes = engine.notes.array;
         } else {
@@ -1350,7 +1386,8 @@ static NSScrollView *reportView(NSString *value) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (saved) {
                             self.last = dest;
-                            self.status.stringValue = fmtName(dest.lastPathComponent);
+                            self.savedBytes = [[[NSFileManager defaultManager] attributesOfItemAtPath:dest.path error:NULL] fileSize];
+                            [self showSaved];
                             self.status.toolTip = dest.path;
                             self.reveal.hidden = NO;
                         } else {
@@ -1380,7 +1417,6 @@ static NSScrollView *reportView(NSString *value) {
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
     for (NSString *k in self.fields)
         m[k] = self.fields[k].stringValue;
-    m[@"language"] = self.lang.selectedItem.representedObject ?: @"en";
     FolioExportOptions *options = [FolioExportOptions new];
     options.network = !self.epubInput && self.network.state == NSControlStateValueOn;
     options.allowPlaceholders = YES;
@@ -1426,5 +1462,5 @@ static NSScrollView *reportView(NSString *value) {
                   [self runExport:self.input to:p.URL cover:self.cover options:options job:self.job];
               }];
 }
-static NSString *fmtName(NSString *name) { return [FolioString(@"status.saved") stringByAppendingString:name]; }
+
 @end

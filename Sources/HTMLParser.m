@@ -166,13 +166,41 @@ xmlDocPtr parseHTML(NSData *d, NSURL *u) {
         fail(fmt(FolioString(@"html.parse"), u.lastPathComponent));
     return x;
 }
+// Validate the full tag, not just its first two letters. Preserve source casing/subtags.
+NSString *FolioBookLanguage(NSString *value) {
+    NSString *s=trim(value);
+    if (!s.length || s.length>255) return nil;
+    static NSRegularExpression *tagPattern;
+    static NSSet *legacy;
+    static dispatch_once_t once; dispatch_once(&once,^{
+        tagPattern=[NSRegularExpression regularExpressionWithPattern:
+            @"^(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?"
+             "(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*(?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*(?:-x(?:-[a-z0-9]{1,8})+)?$"
+             "|^x(?:-[a-z0-9]{1,8})+$" options:NSRegularExpressionCaseInsensitive error:NULL];
+        legacy=[NSSet setWithArray:[@"en-gb-oed i-ami i-bnn i-default i-enochian i-hak i-klingon i-lux i-mingo i-navajo i-pwn i-tao i-tay i-tsu sgn-be-fr sgn-be-nl sgn-ch-de art-lojban cel-gaulish no-bok no-nyn zh-guoyu zh-hakka zh-min zh-min-nan zh-xiang" componentsSeparatedByString:@" "]];
+    });
+    if ([legacy containsObject:s.lowercaseString]) return s;
+    if ([tagPattern numberOfMatchesInString:s options:0 range:NSMakeRange(0,s.length)]!=1) return nil;
+    NSArray *parts=[s.lowercaseString componentsSeparatedByString:@"-"];
+    NSMutableSet *seen=[NSMutableSet set]; BOOL extension=NO;
+    for (NSUInteger i=1;i<parts.count;i++) {
+        NSString *p=parts[i]; if ([parts[0] isEqual:@"x"] || [p isEqual:@"x"]) break;
+        if (p.length==1) extension=YES;
+        if (p.length==1 || (!extension && (p.length>=5 || (p.length==4 && [@"0123456789" containsString:[p substringToIndex:1]])))) {
+            if ([seen containsObject:p]) return nil; [seen addObject:p];
+        }
+    }
+    return s;
+}
 NSDictionary *metaFrom(xmlDocPtr d) {
     xmlNodePtr root = xmlDocGetRootElement(d);
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
     xmlNodePtr t = first(root, @"title");
     if (t)
         m[@"title"] = trim(contents(t));
-    NSString *l = get(root, @"lang");
+    xmlChar *xmlLang=xmlGetNsProp(root,BAD_CAST "lang",XML_XML_NAMESPACE);
+    NSString *l=FolioBookLanguage(S(xmlLang)) ?: FolioBookLanguage(get(root,@"xml:lang")) ?: FolioBookLanguage(get(root,@"lang"));
+    xmlFree(xmlLang);
     if (l.length)
         m[@"language"] = l;
     xmlNodePtr head = first(root, @"head");
@@ -185,7 +213,7 @@ NSDictionary *metaFrom(xmlDocPtr d) {
         for (NSString *k in @[ @"author", @"description", @"publisher", @"language", @"title" ]) {
             if ([f isEqual:k] ||
                 [f isEqual:[@"dc." stringByAppendingString:([k isEqual:@"author"] ? @"creator" : k)]])
-                m[k] = val;
+                if (![k isEqual:@"language"] || FolioBookLanguage(val)) m[k] = val;
         }
     }
     xmlNodePtr byline = NULL, front = NULL;

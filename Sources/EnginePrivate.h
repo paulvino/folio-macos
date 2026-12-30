@@ -22,6 +22,7 @@ static inline NSString *skippedImageReport(NSUInteger count) {
 }
 NSString *S(const xmlChar *p);
 void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps);
+NSString *FolioBookLanguage(NSString *value);
 NSString *trim(NSString *s);
 NSString *tag(xmlNodePtr p);
 NSString *get(xmlNodePtr p, NSString *k);
