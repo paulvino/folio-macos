@@ -33,22 +33,20 @@ for key, value in dict(VERSION=version,BUILD=build,STATUS=status,NAME=name,UPDAT
 header = install.splitlines()[0]
 notes = f"""{header}
 
-AO3 HTML → EPUB 3 · Reflowable EPUB 2/3 · EN/RU
-Universal arm64 / x86_64 · macOS 12.0 deployment target
+HTML → EPUB · Reflowable EPUB 2/3 · EN/RU
+Universal arm64 / x86_64 · macOS 12.0 or later
 
-Folio now applies first-line indents and compact spacing to ordinary prose paragraphs it recognizes in existing reflowable EPUBs as well as HTML exports. Headings, verse and intentional scene breaks keep their own layout.
+- A cleaner, lighter interface: a larger drop area, automatic title and author, optional cover and settings grouped under Advanced.
+- Folio now keeps first-line indents and compact spacing around page-navigation markers in ordinary prose, in both HTML conversion and EPUB optimization. Intentional scene breaks, headings and verse keep their own layout.
+- The suggested output filename keeps the original base name. Save to a different folder to keep both EPUBs under the same name.
 
-The suggested output filename keeps the input's base name. Folio no longer adds “ – Folio”. Save to a different folder to keep both EPUBs under the same name.
+Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover. Read INSTALL.md before opening the DMG.
 
-Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover.
-Physical Intel and macOS 12.0 unverified. Read INSTALL.md before opening the DMG.
+- Обновлённый, более лёгкий интерфейс: увеличенная область выбора книги, автоматически определяемые название и автор, необязательная обложка, дополнительные настройки в отдельном блоке.
+- Folio теперь сохраняет красные строки и плотные интервалы вокруг навигационных отметок страниц в обычной прозе как при преобразовании HTML, так и при оптимизации EPUB. Намеренные разделители сцен, заголовки и стихи сохраняют своё оформление.
+- Для результата предлагается исходное имя файла. Чтобы сохранить обе книги EPUB под одним именем, выберите другую папку.
 
-Folio теперь добавляет красную строку и убирает лишние интервалы между обычными абзацами, которые распознаёт в готовых EPUB с изменяемой вёрсткой, а не только при преобразовании HTML. Заголовки, стихи и намеренные разрывы между сценами сохраняют своё оформление.
-
-Для результата предлагается исходное имя файла без дополнительной приписки « – Folio». Чтобы сохранить оба EPUB под одним именем, выберите другую папку.
-
-Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт.
-Физический Intel и macOS 12.0 не проверены. Перед открытием DMG прочитайте INSTALL.md.
+Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт. Перед открытием DMG прочитайте INSTALL.md.
 """
 (resources/'NOTES.md').write_text(notes)
 credits = resources/'Acknowledgments.txt'
