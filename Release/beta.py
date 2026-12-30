@@ -36,15 +36,15 @@ notes = f"""{header}
 HTML → EPUB · Reflowable EPUB 2/3 · EN/RU
 Universal arm64 / x86_64 · macOS 12.0 or later
 
-- A cleaner, lighter interface: a larger drop area, automatic title and author, optional cover and settings grouped under Advanced.
-- Folio now keeps first-line indents and compact spacing around page-navigation markers in ordinary prose, in both HTML conversion and EPUB optimization. Intentional scene breaks, headings and verse keep their own layout.
-- The suggested output filename keeps the original base name. Save to a different folder to keep both EPUBs under the same name.
+- Improved conversion and optimization: more faithful chapter navigation, paragraph spacing, intentional scene breaks and special formatting. Folio avoids silently exporting incomplete HTML.
+- More reliable images and covers: stable illustration numbering, fewer duplicate downloads and cover resources, improved WebP handling, and responsive cover previews.
+- Safer export and cancellation, improved local diagnostics and correct language for generated book labels. A book's original text is not translated.
 
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover. Read INSTALL.md before opening the DMG.
 
-- Обновлённый, более лёгкий интерфейс: увеличенная область выбора книги, автоматически определяемые название и автор, необязательная обложка, дополнительные настройки в отдельном блоке.
-- Folio теперь сохраняет красные строки и плотные интервалы вокруг навигационных отметок страниц в обычной прозе как при преобразовании HTML, так и при оптимизации EPUB. Намеренные разделители сцен, заголовки и стихи сохраняют своё оформление.
-- Для результата предлагается исходное имя файла. Чтобы сохранить обе книги EPUB под одним именем, выберите другую папку.
+- Улучшены преобразование и оптимизация: более точное сохранение навигации по главам, интервалов между абзацами, намеренных разделителей сцен и особого оформления. Folio не экспортирует незаметно неполный HTML.
+- Надёжнее работа с иллюстрациями и обложками: стабильная нумерация картинок, меньше повторных загрузок и дублирующихся обложек, улучшена обработка WebP и скорость предпросмотра обложки.
+- Безопаснее экспорт и отмена, улучшена локальная диагностика, служебные подписи в книге соответствуют языку источника. Исходный текст книги не переводится.
 
 Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт. Перед открытием DMG прочитайте INSTALL.md.
 """
