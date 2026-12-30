@@ -36,15 +36,15 @@ notes = f"""{header}
 HTML → EPUB · Reflowable EPUB 2/3 · EN/RU
 Universal arm64 / x86_64 · macOS 12.0 or later
 
-- Improved conversion and optimization: more faithful chapter navigation, paragraph spacing, intentional scene breaks and special formatting. Folio avoids silently exporting incomplete HTML.
-- More reliable images and covers: stable illustration numbering, fewer duplicate downloads and cover resources, improved WebP handling, and responsive cover previews.
-- Safer export and cancellation, improved local diagnostics, and generated book labels in Russian for Russian books and English otherwise. A book's original text is not translated.
+- Preserves more original styling, illustrations, cover pages, accessible labels and working links when converting HTML or optimizing an EPUB. Long chapters can use compact paragraph formatting.
+- Reduces duplicate image data and tries more compact layouts before refusing a book near the 24 MB limit. If the original layout must be kept, Folio tells you before saving.
+- Uses the selected HTML and cover even if their files change later. Final EPUB verification uses less memory, and image processing responds sooner to cancellation.
 
 Apple has not verified the developer. {en} The export limit is 24,000,000 bytes including the cover. Read INSTALL.md before opening the DMG.
 
-- Улучшены преобразование и оптимизация: более точное сохранение навигации по главам, интервалов между абзацами, намеренных разделителей сцен и особого оформления. Folio не экспортирует незаметно неполный HTML.
-- Надёжнее работа с иллюстрациями и обложками: стабильная нумерация картинок, меньше повторных загрузок и дублирующихся обложек, улучшена обработка WebP, предпросмотр обложки не блокирует интерфейс.
-- Безопаснее экспорт и отмена, улучшена локальная диагностика; служебные подписи формируются на русском для русскоязычных книг и на английском в остальных случаях. Исходный текст книги не переводится.
+- При преобразовании HTML и оптимизации EPUB точнее сохраняются исходное оформление, иллюстрации, обложки, подписи для программ чтения с экрана и рабочие ссылки. Для длинных глав доступно компактное оформление абзацев.
+- Folio лучше объединяет одинаковые изображения и пробует компактное оформление, прежде чем отказаться от экспорта книги у предела 24 МБ. Если необходимо оставить исходную вёрстку, приложение предупредит до сохранения.
+- Если выбранные HTML или обложка позже изменятся на диске, в книгу попадут выбранные ранее версии. Итоговая проверка EPUB требует меньше памяти, а обработка изображений быстрее реагирует на отмену.
 
 Apple не проверила разработчика. {ru} Лимит экспорта с обложкой – 24 000 000 байт. Перед открытием DMG прочитайте INSTALL.md.
 """
