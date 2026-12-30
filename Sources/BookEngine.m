@@ -1,3 +1,6 @@
+#include <sys/stat.h>
+#include <errno.h>
+#include <limits.h>
 #import "EnginePrivate.h"
 #import "PublicationZIP.h"
 #include <sys/stat.h>
@@ -72,15 +75,46 @@ static NSUInteger chapterCount(NSArray *parts) {
 - (void)note:(NSString *)msg {
     [self.notes addObject:msg];
 }
+// Use one physical path namespace for the selection and its children. In
+// particular, Foundation may spell existing /tmp as /private/tmp, but leave
+// a missing child lexical. Do not treat a dangling symlink as a missing file.
+static NSString *physicalFile(NSString *path) {
+    char resolved[PATH_MAX];
+    if (!realpath(path.fileSystemRepresentation,resolved)) return nil;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+}
 - (NSURL *)local:(NSString *)ref at:(NSURL *)from {
     NSString *p = ref.stringByRemovingPercentEncoding ?: ref;
-    if ([p hasPrefix:@"/"] || [p hasPrefix:@"~"] || [p containsString:@"\\"])
+    if ([p hasPrefix:@"/"] || [p hasPrefix:@"~"] || [p containsString:@"\\"] ||
+        [p rangeOfString:@"\0"].location != NSNotFound)
         fail(fmt(FolioString(@"link.local"), ref));
-    NSURL *u =
-        child(from.URLByDeletingLastPathComponent, p).URLByStandardizingPath.URLByResolvingSymlinksInPath;
-    if (![key(u) hasPrefix:[key(self.base) stringByAppendingString:@"/"]])
+    NSString *base = physicalFile(self.base.path);
+    NSString *path = physicalFile(from.URLByDeletingLastPathComponent.path);
+    NSString *prefix = [base hasSuffix:@"/"] ? base : [base stringByAppendingString:@"/"];
+    if (!base || !path || (![path isEqual:base] && ![path hasPrefix:prefix]))
         fail(fmt(FolioString(@"link.outside"), ref));
-    return u;
+    for (NSString *component in p.pathComponents) {
+        if ([component isEqual:@"."] || [component isEqual:@"/"]) continue;
+        if ([component isEqual:@".."])
+            path = path.stringByDeletingLastPathComponent;
+        else {
+            path = [path stringByAppendingPathComponent:component];
+            struct stat st;
+            if (lstat(path.fileSystemRepresentation,&st) == 0) {
+                if (S_ISLNK(st.st_mode)) path = physicalFile(path);
+            } else if (errno != ENOENT) path = nil;
+        }
+        if (!path || (![path isEqual:base] && ![path hasPrefix:prefix]))
+            fail(fmt(FolioString(@"link.outside"), ref));
+    }
+    if ([path isEqual:base]) fail(fmt(FolioString(@"link.outside"), ref));
+    return [NSURL fileURLWithPath:path];
+}
+- (BOOL)reservedSlotWarning {
+    FolioImageJob *job = self.imageJob;
+    return job.coverReferences.count &&
+           (self.manualCover || job.coverReferences.count > 1 || job.reserveChangedOrder ||
+            job.slots.count > job.ordered.count);
 }
 - (void)resetRender {
     self.assets = [NSMutableDictionary dictionary];self.imageDigests=[NSMutableDictionary dictionary];
@@ -225,6 +259,7 @@ static NSUInteger chapterCount(NSArray *parts) {
         self.posted = edition[@"url"];
 
         NSMutableDictionary *m = [metaFrom(xml) mutableCopy];
+        self.bookLanguage = FolioBookLanguage(m[@"language"]) ?: @"und";
         [m addEntriesFromDictionary:user];
         materialize(self.parts);
         [self indexParts];
@@ -242,7 +277,8 @@ static NSUInteger chapterCount(NSArray *parts) {
                     self.mayHaveAssets = YES;
             }
         }
-        if (!self.imageJob.planned && (self.pictures || self.network || self.reviewImages) &&
+        if ((!self.imageJob.planned || self.imageJob.plannedWithManualCover != self.manualCover) &&
+            (self.pictures || self.network || self.reviewImages) &&
             (self.mayHaveAssets || get(root, @"style").length)) {
             if (self.progress)
                 self.progress((FolioProgress){ .stage = FolioScan });
@@ -252,28 +288,45 @@ static NSUInteger chapterCount(NSArray *parts) {
             [self emitParts:root meta:m];
             self.imageJob.emptyImages = self.skippedImages;
             self.imageJob.planned = YES;
+            self.imageJob.plannedWithManualCover = self.manualCover;
         }
         // Folder changes remap local replacements, keeping successful downloads for unchanged URLs.
         if (self.previousDownloads && [self.previousDownloads.sourceHash isEqual:hash]) {
+            // Previous jobs contribute successful network files only, never
+            // retry/deny state or bytes supplied for another local slot.
+            NSMutableDictionary<NSString *,FolioRemoteImage *> *priorRequests=[NSMutableDictionary dictionary];
+            NSMutableDictionary<NSString *,FolioRemoteImage *> *reused=[NSMutableDictionary dictionary];
+            for (FolioRemoteImage *prior in self.previousDownloads.ordered) {
+                if (prior.requestKey.length && prior.saved && !prior.offered && !priorRequests[prior.requestKey])
+                    priorRequests[prior.requestKey]=prior;
+            }
             for (FolioRemoteImage *item in self.imageJob.ordered) {
                 [self validateCancelled];
-                FolioRemoteImage *prior = self.previousDownloads.items[item.ref];
-                if (!prior.saved || item.offered || prior.offered)
+                if (!item.requestKey.length || item.offered || item.saved) continue;
+                FolioRemoteImage *existing=reused[item.requestKey];
+                if (existing) {
+                    item.saved=existing.saved; item.ext=existing.ext;
+                    item.optimized=existing.optimized; item.optimizedType=existing.optimizedType;
                     continue;
+                }
+                FolioRemoteImage *prior=priorRequests[item.requestKey];
+                if (!prior) continue;
                 [self ensureImageCache];
-                NSURL *file = child(self.imageJob.cacheRoot, prior.saved.lastPathComponent);
+                // Use the new job's representative slot, not a prior filename:
+                // a group may have different active aliases after cover selection.
+                NSURL *file=child(self.imageJob.cacheRoot,[NSString stringWithFormat:@"source-%05lu",
+                                                                          (unsigned long)item.slot]);
                 if (![NSFileManager.defaultManager linkItemAtURL:prior.saved toURL:file error:NULL])
                     continue;
-                item.saved = file;
-                item.ext = prior.ext;
+                item.saved=file; item.ext=prior.ext;
                 self.imageJob.downloaded += [[[NSFileManager defaultManager] attributesOfItemAtPath:file.path
                                                                                                error:NULL] fileSize];
-                NSURL *optimized = [file URLByAppendingPathExtension:@"optimized"];
+                NSURL *optimized=[file URLByAppendingPathExtension:@"optimized"];
                 if (prior.optimized && [NSFileManager.defaultManager linkItemAtURL:prior.optimized
                                                                              toURL:optimized error:NULL]) {
-                    item.optimized = optimized;
-                    item.optimizedType = prior.optimizedType;
+                    item.optimized=optimized; item.optimizedType=prior.optimizedType;
                 }
+                reused[item.requestKey]=item;
             }
         }
         self.previousDownloads = nil;
@@ -320,6 +373,8 @@ static NSUInteger chapterCount(NSArray *parts) {
         mkdirp(self.epub);
         mkdirp(child(tmp, @"META-INF"));
         [self emitParts:root meta:m];
+        if (self.replacementNames.count && [self reservedSlotWarning])
+            [self note:FolioString(@"report.imageSlots")];
         if (self.skippedImages && (!self.reviewed || self.skippedImages != self.imageJob.emptyImages))
             [self note:skippedImageReport(self.skippedImages)];
         if (self.remoteFailures || self.skippedImages)
@@ -341,7 +396,8 @@ static NSUInteger chapterCount(NSArray *parts) {
                ]];
         [self validateCancelled];
         NSData *archive = [NSData dataWithContentsOfURL:z options:NSDataReadingMappedIfSafe error:NULL];
-        [self finishArchive:ReadPublicationZIP(archive) original:archive to:out exclusive:NO];
+        [self finishArchive:ReadPublicationZIPChecked(archive, ^{ [self validateCancelled]; })
+                   original:archive to:out exclusive:NO];
         if (self.remoteFailures && !self.reviewed)
             [self.notes
                 insertObject:

@@ -1,8 +1,10 @@
 #import "EnginePrivate.h"
+#import "ProseLayout.h"
 
 // Only inspect the narrative container of a downloaded chapter. Unknown
 // wrappers, notes and author-defined classes retain their original layout.
-static BOOL proseParagraph(xmlNodePtr p) {
+static BOOL proseParagraph(xmlNodePtr p, FolioProseLayout *layout) {
+    if ([layout protects:p]) return NO;
     if (![tag(p) isEqual:@"p"] || get(p, @"role").length || get(p, @"epub:type").length ||
         !oneOf(get(p, @"align").lowercaseString, @[@"", @"left", @"justify"]))
         return NO;
@@ -16,6 +18,7 @@ static BOOL proseParagraph(xmlNodePtr p) {
         if ([style containsString:property]) return NO;
     xmlNodePtr trailing=FolioTrailingAppleBreak(p);
     for (xmlNodePtr c = nextElement(p, p); c; c = nextElement(c, p)) {
+        if ([layout protects:c]) return NO;
         if (c==trailing || FolioTransparentPagebreak(c)) continue;
         if (!oneOf(tag(c), @[@"a", @"em", @"strong", @"i", @"b", @"u", @"s", @"span", @"small", @"sub", @"sup", @"q"]))
             return NO;
@@ -40,11 +43,21 @@ static BOOL plainSpacer(xmlNodePtr n) {
 
 // Compare separators only within an uninterrupted run of spaced prose.
 static NSUInteger gapSize(NSArray<NSValue *> *gap) {
-    NSUInteger breaks = 0;
-    for (NSValue *node in gap)
-        if ([tag(node.pointerValue) isEqual:@"br"]) ++breaks;
+    NSUInteger breaks = 0, paragraphs = 0;
+    for (NSValue *value in gap) {
+        xmlNodePtr n = value.pointerValue;
+        if ([tag(n) isEqual:@"br"]) ++breaks;
+        else {
+            // Callers admit only blank text and plain, attribute-free br
+            // children. Three br inside one p must outweigh one br in a p.
+            NSUInteger inside = 0;
+            for (xmlNodePtr c=n->children; c; c=c->next)
+                if (c->type == XML_ELEMENT_NODE) ++inside;
+            paragraphs += MAX((NSUInteger)1, inside);
+        }
+    }
     // Two standalone line breaks conventionally stand for a blank paragraph.
-    return gap.count - breaks + (breaks + 1) / 2;
+    return paragraphs + (breaks + 1) / 2;
 }
 
 void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
@@ -54,6 +67,16 @@ void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
         for (NSArray *gap in gaps) {
             // Keep one visible pause where the source widens its usual gap.
             NSUInteger keep = gapSize(gap) > smallest ? 1 : 0;
+            if (keep) {
+                xmlNodePtr retained = [(NSValue *)gap.firstObject pointerValue];
+                BOOL first = YES;
+                for (xmlNodePtr c=retained->children, next; c; c=next) {
+                    next=c->next;
+                    if (c->type!=XML_ELEMENT_NODE) continue;
+                    if (!first) { xmlUnlinkNode(c); xmlFreeNode(c); }
+                    first = NO;
+                }
+            }
             for (NSUInteger i = keep; i < gap.count; ++i) {
                 xmlNodePtr node = [gap[i] pointerValue];
                 xmlUnlinkNode(node);
@@ -64,12 +87,13 @@ void compactGaps(NSMutableArray<NSArray<NSValue *> *> *gaps) {
     [gaps removeAllObjects];
 }
 
-static void compactProseBlock(xmlNodePtr block) {
+static void compactProseBlock(xmlNodePtr block, FolioProseLayout *layout) {
+    if ([layout protects:block]) return;
     NSMutableArray *gaps = [NSMutableArray array], *gap = nil;
     BOOL prose = NO;
     for (xmlNodePtr n = block->children; n; n = n->next) {
         if (n->type == XML_TEXT_NODE && !trim(S(n->content)).length) continue;
-        if (prose && plainSpacer(n)) {
+        if (prose && plainSpacer(n) && ![layout protectsSpacer:n]) {
             if (!gap) gap = [NSMutableArray array];
             [gap addObject:[NSValue valueWithPointer:n]];
             continue;
@@ -77,8 +101,8 @@ static void compactProseBlock(xmlNodePtr block) {
         // An unadorned grouping div can contain another run. Keep runs on
         // either side independent and leave styled or semantic subtrees alone.
         if ([tag(n) isEqual:@"div"] && !n->properties)
-            compactProseBlock(n);
-        prose = proseParagraph(n);
+            compactProseBlock(n,layout);
+        prose = proseParagraph(n,layout);
         if (prose && gap)
             [gaps addObject:gap];
         else
@@ -96,7 +120,7 @@ static void compactProseBlock(xmlNodePtr block) {
     compactGaps(gaps);
 }
 
-static void compactChapter(xmlNodePtr body) {
+static void compactChapter(xmlNodePtr body, FolioProseLayout *layout) {
     xmlNodePtr chapters = directTag(body, @"div", nil);
     if (!chapters || ![get(chapters, @"id") isEqual:@"chapters"]) return;
     for (xmlNodePtr n = chapters->children; n; n = n->next) {
@@ -109,7 +133,7 @@ static void compactChapter(xmlNodePtr body) {
         if ([tag(block) isEqual:@"div"] &&
             oneOf(trim(get(block, @"class")), @[@"userstuff", @"userstuff module", @"module userstuff"]) &&
             !get(block, @"role").length && !get(block, @"epub:type").length)
-            compactProseBlock(block);
+            compactProseBlock(block,layout);
     }
 }
 
@@ -168,6 +192,24 @@ static BOOL opensChapter(xmlNodePtr image) {
             @throw;
         [self note:error.reason];
         return nil;
+    }
+}
+// A candidate can be unused, missing or rejected by the renderer. Its ordinal is
+// nevertheless a property of the unchanged source; registering it does no I/O.
+- (void)reserveCoverSlot:(NSString *)raw {
+    NSString *ref = trim(raw);
+    if (![ref.lowercaseString hasPrefix:@"data:"] &&
+        ([ref hasPrefix:@"//"] || [NSURLComponents componentsWithString:ref].scheme.length)) {
+        [self.imageJob.coverReferences addObject:ref];
+        [self sourceSlot:ref];
+    }
+}
+- (NSString *)declaredCover:(NSString *)ref at:(NSURL *)u {
+    self.readingCoverReference = YES;
+    @try {
+        return [self optionalImage:ref at:u];
+    } @finally {
+        self.readingCoverReference = NO;
     }
 }
 static NSArray *builtTags(void) {
@@ -306,7 +348,7 @@ static NSArray *builtTags(void) {
                 [self appendNode:c at:u inlineNS:inNS into:out];
         return;
     }
-    if ([ignoredTags containsObject:t])
+    if ([ignoredTags containsObject:t] && !([inNS isEqual:@"svg"] && [t isEqual:@"title"]))
         return;
     if ([t isEqual:@"link"] && ![lname(get(n, @"rel")) containsString:@"stylesheet"])
         return;
@@ -357,8 +399,16 @@ static NSArray *builtTags(void) {
     NSString *srcset = @"";
     for (xmlAttrPtr a = n->properties; a; a = a->next) {
         NSString *an = S(a->name);
-        if (a->ns && a->ns->prefix)
-            an = [NSString stringWithFormat:@"%@:%@", S(a->ns->prefix), an];
+        if (a->ns) {
+            // The input prefix is an alias, not the namespace. Only emit
+            // attributes in vocabularies declared by the generated document.
+            NSString *uri=S(a->ns->href);
+            NSString *prefix=[uri isEqual:OPS] ? @"epub" :
+                ([uri isEqual:@"http://www.w3.org/1999/xlink"] ? @"xlink" :
+                 ([uri isEqual:@"http://www.w3.org/XML/1998/namespace"] ? @"xml" : nil));
+            if (!prefix) continue;
+            an=[NSString stringWithFormat:@"%@:%@",prefix,an];
+        }
         if ([an hasPrefix:@"xmlns"] || [an.lowercaseString hasPrefix:@"on"] ||
             [an isEqual:@"contenteditable"] || [an isEqual:@"xml:base"] || [an isEqual:@"integrity"] ||
             [an isEqual:@"crossorigin"] || [an isEqual:@"loading"])
@@ -369,6 +419,7 @@ static NSArray *builtTags(void) {
         xmlChar *val = xmlNodeListGetString(n->doc, a->children, 1);
         NSString *v = S(val);
         xmlFree(val);
+        if (!v.length && ([an isEqual:@"id"] || ([t isEqual:@"a"] && [an isEqual:@"name"]))) continue;
         if ([t isEqual:@"img"] &&
             ([an isEqual:@"data-src"] || [an isEqual:@"data-original"] || [an isEqual:@"data-srcset"]))
             continue;
@@ -491,7 +542,7 @@ static NSArray *builtTags(void) {
         if (self.missingIDs[src]) {
             NSString *alt = trim(attrs[@"alt"]);
             NSString *message =
-                [NSString stringWithFormat:@"Изображение недоступно №%@%@", self.missingIDs[attrs[@"src"]],
+                [NSString stringWithFormat:FolioBookString(@"book.generated.image",self.bookLanguage), self.missingIDs[attrs[@"src"]],
                                            alt.length ? [@" — " stringByAppendingString:alt] : @""];
             NSString *i =
                 [attrs[@"id"] length] ? [NSString stringWithFormat:@" id=\"%@\"", esc(attrs[@"id"])] : @"";
@@ -501,7 +552,7 @@ static NSArray *builtTags(void) {
     }
     if (!out) {
         if ([t isEqual:@"style"])
-            [self css:contents(n) from:u];
+            [self styleSheet:contents(n) from:u];
         else if (!oneOf(t, emptyElements))
             for (xmlNodePtr c = n->children; c; c = c->next)
                 if (out || c->type == XML_ELEMENT_NODE)
@@ -564,7 +615,7 @@ static NSArray *builtTags(void) {
     if (out && [t isEqual:@"body"])
         [self appendPageMarker:out];
     if ([t isEqual:@"style"])
-        [r appendString:esc([self css:contents(n) from:u])];
+        [r appendString:esc([self styleSheet:contents(n) from:u])];
     else
         for (xmlNodePtr c = n->children; c; c = c->next)
             if (out || c->type == XML_ELEMENT_NODE)
@@ -576,11 +627,21 @@ static NSArray *builtTags(void) {
 }
 - (void)indexParts {
     self.ids = [NSMutableDictionary dictionary];
+    self.outputIDs = [NSMutableDictionary dictionary];
     self.owner = [NSMutableDictionary dictionary];
     self.ambiguous = [NSMutableSet set];
+    self.selectorIDs = [NSMutableDictionary dictionary];
+    self.selectorVariants = [NSMutableDictionary dictionary];
+    self.generatedSelectorIDs = [NSMutableSet set];
+    NSMutableSet *reserved = [NSMutableSet set];
+    NSMutableDictionary *partAnchors = [NSMutableDictionary dictionary];
     for (FolioPart *p in self.parts) {
         NSMutableSet *local = [NSMutableSet set];
         self.ids[p.file] = local;
+        NSMutableDictionary *mapped = [NSMutableDictionary dictionary];
+        self.outputIDs[p.file] = mapped;
+        NSMutableArray<NSValue *> *anchors = [NSMutableArray array];
+        partAnchors[p.file] = anchors;
         FOR_TREE (n, p.body) {
             if (!self.mayHaveAssets && (n->properties || !xmlStrcasecmp(n->name, BAD_CAST "style"))) {
                 if (!xmlStrcasecmp(n->name, BAD_CAST "style") || !xmlStrcasecmp(n->name, BAD_CAST "svg"))
@@ -602,13 +663,64 @@ static NSArray *builtTags(void) {
             NSString *i = anchorID(n);
             if (!i.length)
                 continue;
-            if ([local containsObject:i])
-                fail(fmt(FolioString(@"html.anchor"), i));
+            [reserved addObject:i];
+            if ([tag(n) isEqual:@"a"] && get(n,@"name").length)
+                [reserved addObject:get(n,@"name")];
+            [anchors addObject:[NSValue valueWithPointer:n]];
+            if ([local containsObject:i]) continue;
             [local addObject:i];
             if (!self.owner[i])
                 self.owner[i] = p.file;
             else if (!([i isEqual:@"chapters"] && n->parent == p.body && [p.role isEqual:@"chapter"]))
                 [self.ambiguous addObject:i];
+        }
+    }
+    // Reserve all source IDs globally. The same invalid ID in two different
+    // chapters uses one CSS selector name, but a second occurrence *within*
+    // a chapter needs a distinct ID. Its link still points to the first.
+    NSUInteger serial = 0;
+    for (FolioPart *p in self.parts) {
+        NSMutableSet *local = self.ids[p.file];
+        NSMutableDictionary *mapped = self.outputIDs[p.file];
+        NSMutableSet *emitted = [NSMutableSet set];
+        for (NSValue *entry in partAnchors[p.file]) {
+            xmlNodePtr n = entry.pointerValue;
+            NSString *raw = anchorID(n), *outID = raw;
+            BOOL duplicate = [emitted containsObject:raw];
+            BOOL invalid = [raw rangeOfCharacterFromSet:
+                              [NSCharacterSet characterSetWithCharactersInString:@" \t\n\r\f"]].location != NSNotFound;
+            if (duplicate || invalid) {
+                outID = duplicate ? nil : self.selectorIDs[raw];
+                if (!outID) {
+                    do { outID = [NSString stringWithFormat:@"folio-anchor-%lu",(unsigned long)++serial]; }
+                    while ([reserved containsObject:outID]);
+                    [reserved addObject:outID];
+                    [self.generatedSelectorIDs addObject:outID];
+                }
+                NSMutableSet *variants = self.selectorVariants[raw];
+                if (!variants) {
+                    variants=[NSMutableSet set];
+                    if (duplicate && !invalid) [variants addObject:raw];
+                    self.selectorVariants[raw]=variants;
+                }
+                [variants addObject:outID];
+                set(n, @"id", outID);
+                if (!duplicate) {
+                    mapped[raw] = outID;
+                    self.selectorIDs[raw] = outID;
+                }
+            }
+            [emitted addObject:raw];
+            if ([tag(n) isEqual:@"a"]) {
+                NSString *alias = get(n,@"name");
+                // A real source id/name target takes precedence over an alias.
+                if (alias.length && ![alias isEqual:raw] && ![local containsObject:alias]) {
+                    [local addObject:alias];
+                    mapped[alias] = outID;
+                    if (!self.owner[alias]) self.owner[alias] = p.file;
+                    else [self.ambiguous addObject:alias];
+                }
+            }
         }
     }
 }
@@ -623,54 +735,115 @@ static NSArray *builtTags(void) {
             fail(FolioString(@"html.base"));
         if ([t isEqual:@"style"] || [t isEqual:@"link"])
             [self appendNode:c at:u inlineNS:nil into:self.dry ? nil : styles];
-        if (!self.manualCover && !self.sourceCover.length && [t isEqual:@"link"] &&
-            [lname(get(c, @"rel")) isEqual:@"cover"] && get(c, @"href").length)
-            self.sourceCover = [self optionalImage:get(c, @"href") at:u];
+        if ([t isEqual:@"link"] && [lname(get(c, @"rel")) isEqual:@"cover"] && get(c, @"href").length) {
+            NSString *candidate = get(c, @"href");
+            [self reserveCoverSlot:candidate];
+            if (!self.manualCover && !self.sourceCover.length)
+                self.sourceCover = [self declaredCover:candidate at:u];
+        }
     }
-    if (!self.manualCover && self.mayHaveAssets) {
-        NSString *ref = @"";
-        if (head && !self.sourceCover.length) {
+    if (self.mayHaveAssets) {
+        NSString *candidate = @"";
+        if (head) {
             FOR_TREE (n, head) {
                 if ([tag(n) isEqual:@"meta"] &&
                     oneOf(get(n, @"name").lowercaseString, @[ @"cover", @"cover-image", @"epub:cover" ])) {
-                    ref = trim(get(n, @"content"));
+                    candidate = trim(get(n, @"content"));
                     break;
                 }
             }
         }
+        BOOL explicitId = [candidate hasPrefix:@"#"];
+        if (explicitId) {
+            candidate = [candidate substringFromIndex:1];
+            // Interpret fragments consistently with LinkResolver, and look them
+            // up against the original source IDs, not generated IDs.
+            candidate = candidate.stringByRemovingPercentEncoding ?: candidate;
+        }
+        NSString *ref = self.sourceCover.length ? @"" : candidate;
         NSUInteger imageCount = 0;
-        BOOL explicitId = [ref hasPrefix:@"#"];
-        if (explicitId)
-            ref = [ref substringFromIndex:1];
         for (FolioPart *p in self.parts) {
+            NSString *candidateID = candidate.length && [self.ids[p.file] containsObject:candidate]
+                ? (self.outputIDs[p.file][candidate] ?: candidate) : nil;
             FOR_TREE (n, p.body) {
                 if ((++self.visits & 1023) == 0)
                     [self validateCancelled];
                 if (xmlStrcasecmp(n->name, BAD_CAST "img"))
                     continue;
-                if (!self.dry && ++imageCount == 1 && [p.file isEqual:@"chapter-0001.xhtml"] && opensChapter(n))
+                if (!self.manualCover && !self.dry && ++imageCount == 1 &&
+                    [p.file isEqual:@"chapter-0001.xhtml"] && opensChapter(n))
                     self.automaticCover = n;
                 BOOL semantic = [get(n, @"role").lowercaseString isEqual:@"doc-cover"] ||
-                                [get(n, @"epub:type").lowercaseString isEqual:@"cover"] ||
-                                (ref.length && [ref isEqual:anchorID(n)]);
-                if (semantic && get(n, @"src").length) {
-                    self.sourceCover = [self optionalImage:get(n, @"src") at:u];
+                                [get(n, @"epub:type").lowercaseString isEqual:@"cover"];
+                BOOL matchesId = candidateID && [candidateID isEqual:anchorID(n)];
+                NSString *src = get(n, @"src");
+                if (!(semantic || matchesId) || !src.length) continue;
+                [self reserveCoverSlot:src];
+                if (!self.manualCover && !self.sourceCoverVisible && (semantic || (ref.length && matchesId))) {
+                    self.sourceCover = [self declaredCover:src at:u];
                     self.sourceCoverVisible = YES;
                     ref = @"";
-                    break;
                 }
             }
-            if (self.sourceCoverVisible)
-                break;
         }
+        if (!explicitId) [self reserveCoverSlot:candidate];
         if (imageCount != 1 || self.sourceCover.length || ref.length)
             self.automaticCover = NULL;
-        if (!self.sourceCover.length && ref.length) {
+        if (!self.manualCover && !self.sourceCover.length && ref.length) {
             if (explicitId)
                 [self note:FolioString(@"cover.notFound")];
             else
-                self.sourceCover = [self optionalImage:ref at:u];
+                self.sourceCover = [self declaredCover:ref at:u];
         }
+    }
+    FolioProseLayout *layout=nil;
+    if (!self.dry) {
+        // materialize() nests each staged body below a temporary source
+        // body to keep ownership in one libxml document. That parent does
+        // not exist in the EPUB, so e.g. html > body > #chapters otherwise
+        // never matches. Present each body as the root's direct child for
+        // the bounded child/descendant matcher, then restore ownership.
+        // The supported selectors cannot relate separate sibling bodies.
+        xmlNodePtr sourceBody=directTag(root,@"body",nil);
+        @try {
+            for (FolioPart *p in self.parts) {
+                if (!sourceBody || p.body->parent!=sourceBody) fail(FolioString(@"html.invalid"));
+                NSString *cl=trim(get(p.body,@"class"));
+                if (!hasClass(p.body,@"folio-reading"))
+                    set(p.body,@"class",trim([cl stringByAppendingString:@" folio-reading folio-ao3"]));
+                xmlUnlinkNode(p.body);
+                xmlAddChild(root,p.body);
+            }
+            layout=[[FolioProseLayout alloc] initWithRoot:root path:@"source" resolve:^NSString *(NSString *base,NSString *href) {
+                // Only inspect local CSS already admitted and materialized by the
+                // resource loader. Never fetch something just to inspect layout.
+                NSString *asset=nil;
+                if (![base isEqual:@"source"]) asset=href;
+                else if ([href.lowercaseString hasPrefix:@"data:"]) asset=self.assets[href];
+                else if (href.length && ![href hasPrefix:@"//"] && ![NSURLComponents componentsWithString:href].scheme.length) {
+                    NSString *ref=[[href componentsSeparatedByString:@"#"].firstObject componentsSeparatedByString:@"?"].firstObject;
+                    @try { asset=self.assets[key([self local:ref at:u])]; }
+                    @catch (NSException *error) {
+                        if (![error.name isEqual:@"FolioUnavailableResource"]) @throw;
+                    }
+                } else return @"external-omitted";
+                return [self.media[asset ?: @""] isEqual:@"text/css"] ? asset : nil;
+            } load:^NSString *(NSString *asset) {
+                if ([asset isEqual:@"external-omitted"]) return @"";
+                NSURL *file=child(self.epub,asset);
+                NSNumber *size=nil;
+                if (![file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL] || size.unsignedLongLongValue>1024*1024) return nil;
+                return [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:NULL];
+            }];
+        } @finally {
+            for (FolioPart *p in self.parts) {
+                if (p.body->parent==root) {
+                    xmlUnlinkNode(p.body);
+                    xmlAddChild(sourceBody,p.body);
+                }
+            }
+        }
+        if (layout.uncertain) [self note:FolioString(@"epub.proseCSS")];
     }
     [styles appendString:@"<link rel=\"stylesheet\" href=\"folio-reading.css\"/>"];
     NSMutableString *rootAttrs = [NSMutableString string];
@@ -698,7 +871,7 @@ static NSArray *builtTags(void) {
                     [[cl stringByAppendingString:@" folio-reading folio-ao3"]
                         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
             NSMutableString *body = self.dry ? nil : [NSMutableString string];
-            if (!self.dry && [p.file hasPrefix:@"chapter-"]) compactChapter(p.body);
+            if (!self.dry && [p.file hasPrefix:@"chapter-"]) compactChapter(p.body,layout);
             [self appendNode:p.body at:u inlineNS:nil into:body];
             if (self.dry)
                 continue;

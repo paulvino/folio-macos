@@ -137,7 +137,14 @@ static void paint(NSView *v, NSColor *c, CGFloat radius) {
 @property(strong) NSMenuItem *clear;
 @property long long sourceBytes;
 @property long long savedBytes;
-@property NSOperationQueue *metadataQueue;
+@property NSOperationQueue *metadataQueue, *coverQueue;
+// Main-thread generation controls the user selection; decoding itself never
+// runs on the AppKit thread. A queued cover does not become an export choice
+// until its matching decode succeeds.
+@property NSUInteger coverSeq;
+@property BOOL coverPending;
+@property NSImage *originalThumbnail;
+@property FolioLog *pendingCoverLog;
 @property BOOL busy, scanning, metadataReady;
 @property FolioImageJob *prepared, *coverOwner;
 @property NSArray<FolioPicture *> *pictures;
@@ -341,7 +348,7 @@ static NSScrollView *reportView(NSString *value) {
 }
 
 - (BOOL)hasBookSelection {
-    if (self.input || self.cover || self.removeCover || self.replacementDir)
+    if (self.input || self.cover || self.coverPending || self.removeCover || self.replacementDir)
         return YES;
     for (NSTextField *field in self.fields.allValues)
         if (field.stringValue.length || field.currentEditor.string.length)
@@ -702,6 +709,7 @@ static NSScrollView *reportView(NSString *value) {
     [NSApp activateIgnoringOtherApps:YES];
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [self cancelCoverSelection];
     [self.prepared cancel];
     [self.metadataQueue cancelAllOperations];
     [self.metadataQueue waitUntilAllOperationsAreFinished];
@@ -829,13 +837,13 @@ static NSScrollView *reportView(NSString *value) {
 - (void)syncCoverActions {
     self.coverGlyph.hidden=self.coverPreview.image!=nil;
     self.coverThumb.dashed=!self.coverGlyph.hidden; [self.coverThumb setNeedsDisplay:YES];
-    self.selectCover.title=FolioString((self.cover || self.coverPreview.image || self.publication.hasCover) ? @"cover.change" : @"cover.choose");
+    self.selectCover.title=FolioString((self.cover || self.coverPending || self.coverPreview.image || self.publication.hasCover) ? @"cover.change" : @"cover.choose");
     for (NSMenuItem *item in self.coverMenu.itemArray) item.title=FolioString(item.representedObject);
     if (self.pictures.count) self.galleryButton.title=[NSString stringWithFormat:FolioString(@"cover.galleryCount"),(unsigned long)self.pictures.count];
 }
 - (void)showCoverActions:(id)sender {
     if (self.busy) return;
-    if (!self.pictures.count && !self.cover && !self.epubInput) { [self pickCover:sender]; return; }
+    if (!self.pictures.count && !self.cover && !self.coverPending && !self.epubInput) { [self pickCover:sender]; return; }
     [self syncCoverActions];
     [self.coverMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(self.selectCover.bounds)+2) inView:self.selectCover];
 }
@@ -909,7 +917,7 @@ static NSScrollView *reportView(NSString *value) {
                 return;
             self.scanning = NO;
             self.cancelExport.hidden = YES;
-            self.convert.enabled = YES;
+            [self refreshCoverReadiness];
             [self setConverting:NO];
             if (error) {
                 self.prepared = nil;
@@ -924,7 +932,7 @@ static NSScrollView *reportView(NSString *value) {
             if (pictures.count) {
                 self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
                                              (unsigned long)pictures.count];
-                if (!self.cover && !self.win.attachedSheet &&
+                if (!self.cover && !self.coverPending && !self.win.attachedSheet &&
                     [pictures.firstObject recommended])
                     [self showGallery:nil];
             }
@@ -945,34 +953,30 @@ static NSScrollView *reportView(NSString *value) {
                 [self pickCover:nil];
             return;
         }
-        // Retain the selected original immediately. Conversion happens on the export worker.
-        if ([self useCover:picture.url journal:log]) {
-            self.coverOwner = owner;
-            self.selectedSize = NSMakeSize(picture.width, picture.height);
-            self.coverLabel.stringValue = [NSString stringWithFormat:FolioString(@"cover.dimensions"),
-                (unsigned long)picture.width, (unsigned long)picture.height];
-            self.coverLabel.toolTip = nil;
-        }
+        // A gallery original belongs to a job (or to the opened EPUB).
+        // Keep the owner alive through decode and adopt it only on success.
+        [self queueCover:picture.url journal:log picture:picture owner:owner];
     }];
 }
 - (void)configureInput:(BOOL)epub {
     self.epubInput = epub;
     self.publication = nil;
+    self.originalThumbnail = nil;
     self.network.hidden = self.replacementButton.hidden = epub;
     self.noCover.hidden = !epub;
     self.networkHint.stringValue = FolioString(epub ? @"epub.offline" : @"network.hint");
     self.networkHint.toolTip = epub ? nil : self.network.toolTip;
 }
 - (void)showOriginalCover {
-    self.coverPreview.image = self.removeCover ? nil : self.publication.current.thumbnail;
+    self.coverPreview.image = self.removeCover ? nil : self.originalThumbnail;
     NSString *key = self.removeCover ? @"epub.none" :
                     self.publication && !self.publication.hasCover ? @"epub.absent" : @"epub.keep";
     self.coverLabel.stringValue = FolioString(key);
-    self.clear.enabled = self.removeCover;
-    [self syncCoverActions];
+    [self refreshCoverReadiness];
 }
 - (void)unassign:(id)sender {
     if (!self.epubInput || self.busy) return;
+    [self cancelCoverSelection];
     self.coverOwner = nil;
     self.cover = nil;
     self.coverLabel.toolTip = nil;
@@ -984,23 +988,30 @@ static NSScrollView *reportView(NSString *value) {
     __weak NSBlockOperation *weakOp = op;
     [op addExecutionBlock:^{
         NSError *error = nil;
-        Publication *book = [Publication open:url gallery:YES operation:weakOp error:&error];
+        FolioLog *log=[FolioLog new];
+        Publication *book = [Publication open:url gallery:YES operation:weakOp journal:log error:&error];
+        if (weakOp.cancelled) return;
+        NSImage *originalThumbnail = [book.current thumbnail];
         if (weakOp.cancelled) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.loadSeq != seq) return;
             if (!book) {
                 [self resetInput:nil];
-                [self alert:FolioString(@"epub.error") text:error.localizedDescription];
+                [self alert:FolioString(@"epub.error") text:error.localizedDescription operation:log.identifier];
                 return;
             }
             self.publication = book;
+            self.originalThumbnail = originalThumbnail;
             for (NSString *key in self.fields)
                 self.fields[key].stringValue = book.metadata[key] ?: @"";
             for (NSTextField *f in self.fields.allValues) f.enabled=YES;
             self.prepared = [FolioImageJob new];
             self.pictures = book.pictures;
-            if (!self.cover) [self showOriginalCover];
-            self.metadataReady = self.convert.enabled = YES;
+            self.metadataReady = YES;
+            // Do not replace a manual cover whose decode is pending. The
+            // original remains cached for Reset or a failed manual choice.
+            if (!self.cover && !self.coverPending) [self showOriginalCover];
+            [self refreshCoverReadiness];
             self.galleryButton.enabled = self.pictures.count > 0;
             if (self.pictures.count)
                 self.galleryButton.title = [NSString stringWithFormat:FolioString(@"cover.galleryCount"),
@@ -1032,7 +1043,7 @@ static NSScrollView *reportView(NSString *value) {
     self.reveal.hidden = YES;
     self.path.stringValue = u.lastPathComponent;
     self.path.toolTip = u.path;
-    self.convert.enabled = YES;
+    self.convert.enabled = NO;
     self.coverLabel.stringValue = FolioString(@"cover.auto");
     self.clear.enabled = NO;
     [self showStatus:@"status.metadata"]; [self setConverting:YES];
@@ -1189,42 +1200,103 @@ static NSScrollView *reportView(NSString *value) {
     [log stage:FChoose];
     return [self useCover:u journal:log];
 }
+- (void)refreshCoverReadiness {
+    self.convert.enabled = self.input != nil && self.metadataReady && !self.busy &&
+                           !self.scanning && !self.coverPending;
+    self.clear.enabled = !self.busy && (self.cover != nil || self.removeCover || self.coverPending);
+    [self syncCoverActions];
+}
+
+- (void)cancelCoverSelection {
+    ++self.coverSeq;
+    [self.coverQueue cancelAllOperations];
+    [self.pendingCoverLog finish:FCancel];
+    self.pendingCoverLog = nil;
+    self.coverPending = NO;
+}
+
 - (BOOL)useCover:(NSURL *)u journal:(FolioLog *)log {
+    return [self queueCover:u journal:log picture:nil owner:nil];
+}
+
+- (BOOL)queueCover:(NSURL *)u journal:(FolioLog *)log
+            picture:(FolioPicture *)galleryPicture owner:(FolioImageJob *)owner {
+    if (self.busy) { [log finish:FCancel]; return NO; }
+    [self cancelCoverSelection];
     if (![@[ @"jpg", @"jpeg", @"png", @"avif", @"gif", @"webp" ] containsObject:u.pathExtension.lowercaseString]) {
         [log finish:FError];
+        if (!self.cover && self.epubInput) [self showOriginalCover];
+        [self refreshCoverReadiness];
         [self alert:FolioString(@"cover.unsupported") text:FolioString(@"cover.types") operation:log.identifier];
         return NO;
     }
-    FolioPicture *picture = [FolioPicture new];
-    picture.url = u;
-    NSImage *preview = [picture thumbnail];
-    if (!preview) {
-        [log finish:FError];
-        [self alert:FolioString(@"cover.openError") text:FolioString(@"cover.check") operation:log.identifier];
-        return NO;
+    FolioPicture *picture = galleryPicture ?: [FolioPicture new];
+    if (!galleryPicture) picture.url = u;
+    // The Publication owns its gallery files, whereas the HTML job owns
+    // other gallery originals. The operation retains both while reading.
+    Publication *bookLease = galleryPicture ? self.publication : nil;
+    NSUInteger generation = self.coverSeq, load = self.loadSeq;
+    self.coverPending = YES;
+    self.pendingCoverLog = log;
+    [self refreshCoverReadiness];
+    if (!self.coverQueue) {
+        self.coverQueue = [NSOperationQueue new];
+        self.coverQueue.maxConcurrentOperationCount = 2;
+        self.coverQueue.qualityOfService = NSQualityOfServiceUserInitiated;
     }
-    [log stage:FSelect];
-    [log finish:FSuccess];
-    self.removeCover = NO;
-    self.coverPreview.image = preview;
-    self.coverOwner = nil;
-    self.cover = u;
-    self.coverLabel.stringValue = u.lastPathComponent;
-    self.coverLabel.toolTip = u.path;
-    self.clear.enabled = YES;
-    [self syncCoverActions];
-    return YES;
+    NSBlockOperation *op=[NSBlockOperation new];
+    __weak NSBlockOperation *weakOp=op;
+    __weak Controller *weakSelf=self;
+    [op addExecutionBlock:^{
+        if (weakOp.cancelled) return;
+        NSImage *preview = [picture thumbnail];
+        if (weakOp.cancelled) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            Controller *self=weakSelf;
+            if (!self || self.coverSeq!=generation || self.loadSeq!=load || !self.coverPending) return;
+            // Retaining the cache publication through this callback preserves
+            // a gallery URL while it is being accepted on the UI thread.
+            if (bookLease && self.publication!=bookLease) return;
+            self.coverPending=NO;
+            self.pendingCoverLog=nil;
+            if (!preview) {
+                [log finish:FError];
+                if (!self.cover && self.epubInput) [self showOriginalCover];
+                [self refreshCoverReadiness];
+                [self alert:FolioString(@"cover.openError") text:FolioString(@"cover.check") operation:log.identifier];
+                return;
+            }
+            [log stage:FSelect];
+            [log finish:FSuccess];
+            self.removeCover = NO;
+            self.coverPreview.image = preview;
+            self.coverOwner = owner;
+            self.cover = u;
+            if (galleryPicture) {
+                self.selectedSize=NSMakeSize(picture.width,picture.height);
+                self.coverLabel.stringValue=[NSString stringWithFormat:FolioString(@"cover.dimensions"),
+                    (unsigned long)picture.width,(unsigned long)picture.height];
+                self.coverLabel.toolTip=nil;
+            } else {
+                self.coverLabel.stringValue=u.lastPathComponent;
+                self.coverLabel.toolTip=u.path;
+            }
+            [self refreshCoverReadiness];
+        });
+    }];
+    [self.coverQueue addOperation:op];
+    return YES; // valid request queued; completion commits the cover.
 }
 - (void)clearCover:(id)s {
+    [self cancelCoverSelection];
     self.removeCover = NO;
     self.coverPreview.image = nil;
     self.coverOwner = nil;
     self.cover = nil;
     self.coverLabel.toolTip = nil;
     self.coverLabel.stringValue = FolioString(@"cover.auto");
-    self.clear.enabled = NO;
     if (self.epubInput) [self showOriginalCover];
-    [self syncCoverActions];
+    [self refreshCoverReadiness];
 }
 - (void)reveal:(id)s {
     if (self.last)
@@ -1253,9 +1325,8 @@ static NSScrollView *reportView(NSString *value) {
     self.choose.enabled = self.selectCover.enabled = self.network.enabled =
         self.replacementButton.enabled = !b;
     self.noCover.enabled = !b;
-    self.clear.enabled = !b && (self.cover != nil || self.removeCover);
     self.clearInput.enabled = !b && self.input != nil;
-    self.convert.enabled = !b && self.input != nil;
+    [self refreshCoverReadiness];
     for (NSTextField *f in self.fields.allValues)
         f.enabled = !b && self.metadataReady;
     if (!b) {
@@ -1282,7 +1353,7 @@ static NSScrollView *reportView(NSString *value) {
 - (void)cancelExport:(id)sender {
     if (self.scanning) {
         [self forgetPictures];
-        self.convert.enabled = YES;
+        [self refreshCoverReadiness];
         [self showStatus:@"status.skipped"];
         return;
     }
@@ -1373,10 +1444,7 @@ static NSScrollView *reportView(NSString *value) {
         NSError *error = nil;
         engine.previewOnly = YES;
         if (publication) {
-            engine.journal = [FolioLog new];
-            [engine.journal stage:FExport];
-            if (![publication saveCopy:dest engine:engine cover:cover remove:remove metadata:options.metadata error:&error])
-                [engine.journal finish:job.cancelled ? FCancel : FError];
+            [publication saveCopy:dest engine:engine cover:cover remove:remove metadata:options.metadata error:&error];
             notes = engine.notes.array;
         } else {
             notes = [engine exportBook:source to:dest options:options cover:cover error:&error];
@@ -1463,7 +1531,7 @@ static NSScrollView *reportView(NSString *value) {
     return NO;
 }
 - (void)save:(id)sender {
-    if (self.busy || !self.input || !self.convert.enabled)
+    if (self.busy || self.coverPending || !self.input || !self.convert.enabled)
         return;
     NSSavePanel *p = NSSavePanel.savePanel;
     p.allowedContentTypes = @[ [UTType typeWithFilenameExtension:@"epub"] ];

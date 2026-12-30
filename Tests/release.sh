@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bash -n build.sh
 bash -n Release/sign.sh
+python3 Tests/test_local_promotion.py
+python3 Tests/test_nonbeta_docs.py
 unset FOLIO_APPROVE_SHA FOLIO_BETA_APPROVE_SHA
 for args in 'beta' 'beta --dry-run' 'release' 'release --dry-run' 'local --dry-run' 'staging --publish' 'unknown'; do
   if bash build.sh $args >/dev/null 2>&1; then echo "Unexpected success: $args"; exit 1; fi

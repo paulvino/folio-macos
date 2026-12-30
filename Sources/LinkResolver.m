@@ -91,6 +91,7 @@
         [self note:fmt(FolioString(@"link.ambiguous"), h)];
         return @"";
     }
+    h = self.outputIDs[to][h] ?: h;
     if (!self.dry)
         [self.links addObject:@[ to, h ]];
     return [NSString stringWithFormat:@"%@#%@", to, [self fragment:h]];

@@ -23,6 +23,7 @@ def png(w, h):
 def fixture(version, shared, wrapper=False):
     v3 = version == 3
     legacy = '<meta name="cover" content="art"/>' if shared else ''
+    modified = '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>' if v3 else ''
     prop = ' properties="cover-image"' if shared and v3 else ''
     navigation = '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>' if v3 else ''
     page = '<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>' if wrapper else ''
@@ -33,7 +34,7 @@ def fixture(version, shared, wrapper=False):
         'META-INF/container.xml':f'<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="{package}" media-type="application/oebps-package+xml"/></rootfiles></container>',
         package:f'''<package xmlns="http://www.idpf.org/2007/opf" version="{version}.0" unique-identifier="id">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:example:123</dc:identifier>
-        <dc:title>Река &amp; море</dc:title><dc:language>ru</dc:language><dc:creator>Автор</dc:creator>{legacy}
+        <dc:title>Река &amp; море</dc:title><dc:language>ru</dc:language><dc:creator>Автор</dc:creator>{legacy}{modified}
         </metadata><manifest>{navigation}{page}
         <item id="text" href="text/начало.xhtml" media-type="application/xhtml+xml"/>
         <item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>
@@ -106,6 +107,14 @@ def verify_reflow_assets(original, result, changed_chapters):
     # ElementTree may preserve indentation as tails. Compare child nodes
     # including attributes/text; the new item cannot have changed their data.
     assert ET.tostring(manifest_before)==ET.tostring(manifest_after)
+    # A real EPUB3 reflow changes the publication's unrefined modified date;
+    # normalize only that field for the exact comparison of everything else.
+    if before.get('version')=='3.0':
+        original_date=before.find('.//{*}meta[@property="dcterms:modified"]')
+        actual_date=after.find('.//{*}meta[@property="dcterms:modified"]')
+        assert original_date is not None and actual_date is not None
+        assert actual_date.text!=original_date.text
+        actual_date.text=original_date.text
     assert ET.tostring(before)==ET.tostring(after)
     css=result[css_path].decode()
     assert f'p.{marker} {{ text-indent: 1em; margin-top: 0; margin-bottom: 0;' in css

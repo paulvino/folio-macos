@@ -32,7 +32,7 @@ static NSDictionary *table(NSString *code) {
     return [NSDictionary dictionaryWithContentsOfURL:url];
 }
 
-NSString *FolioString(NSString *key) {
+static NSString *localized(NSString *key, NSString *language) {
     if (!key)
         return nil;
     static NSDictionary *english, *russian;
@@ -41,8 +41,15 @@ NSString *FolioString(NSString *key) {
         english = table(@"en");
         russian = table(@"ru");
     });
-    NSDictionary *selected = [FolioLanguage() isEqual:@"ru"] ? russian : english;
+    NSDictionary *selected = [language isEqual:@"ru"] ? russian : english;
     return selected[key] ?: english[key] ?: key;
+}
+
+NSString *FolioString(NSString *key) { return localized(key,FolioLanguage()); }
+
+NSString *FolioBookString(NSString *key, NSString *language) {
+    NSString *primary=[language.lowercaseString componentsSeparatedByString:@"-"].firstObject;
+    return localized(key,[primary isEqual:@"ru"] ? @"ru" : @"en");
 }
 
 NSString *FolioProgressText(FolioProgress e) {
@@ -79,6 +86,7 @@ NSString *FolioProgressText(FolioProgress e) {
     for (FolioMissingImage *image in self.missing)
         [lines addObject:[NSString stringWithFormat:FolioString(@"report.row"), (unsigned long)image.slot,
                           image.host ?: FolioString(@"download.unknown"), image.reasonText]];
+    if (self.slotWarning) [lines addObject:FolioString(@"report.imageSlots")];
     if (self.skipped)
         [lines addObject:[NSString stringWithFormat:FolioString(@"report.empty"), (unsigned long)self.skipped]];
     return lines;

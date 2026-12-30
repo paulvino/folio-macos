@@ -132,7 +132,10 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
         FolioString(@"log.prepared"),
         FolioString(@"log.choose"),
         FolioString(@"log.collect"),
-        FolioString(@"log.unavailable")
+        FolioString(@"log.unavailable"),
+        FolioString(@"log.epubOpen"),
+        FolioString(@"log.epubOptimize"),
+        FolioString(@"log.removeCover")
     ];
     NSArray *results =
         @[ FolioString(@"log.interrupted"), FolioString(@"log.success"), FolioString(@"log.skip"), FolioString(@"log.partial"), FolioString(@"action.cancel"), FolioString(@"log.error") ];
@@ -143,13 +146,21 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
     if (stages.count != FStageCount || r->schema != 1 || !r->count || r->count > 2048 ||
         headerSize + r->count * sizeof(Event) != data.length || r->result >= results.count || r->arm > 1)
         return nil;
+    // Validate the entire record, even when only the last 32 KiB is
+    // displayed or the brief numeric feedback summary is requested.
+    for (NSUInteger i=0;i<r->count;i++)
+        if (r->events[i].stage>=stages.count || r->events[i].failure>=failures.count)
+            return nil;
     NSMutableString *s = [NSMutableString
         stringWithFormat:FolioString(@"log.header"),
                          stages[MIN(r->events[0].stage, FStageCount - 1)], identifier.UUIDString,
                          results[r->result], r->duration, r->major, r->minor, r->patch, r->build, r->osMajor,
                          r->osMinor, r->osPatch, r->arm ? @"arm64" : @"x86_64"];
-    if (r->input)
-        [s appendFormat:FolioString(@"log.input"), r->input];
+    if (r->input) {
+        FStage operation=r->events[0].stage;
+        BOOL epub=operation==FEpubOpen || operation==FEpubOptimize;
+        [s appendFormat:FolioString(epub ? @"log.epubInput" : @"log.input"),r->input];
+    }
     if (r->chapters) {
         [s appendFormat:FolioString(@"log.chapterCount"), r->chapters];
         if (r->events[0].stage != FRead)
@@ -233,6 +244,14 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
 - (void)append:(Event)e {
     if (_record.count == 2048) {
         _record.omitted = 1;
+        // The operation header is never evicted. At the tail retain a
+        // meaningful failure (or last attempt, if there was no failure)
+        // even when a newer packaging/saving checkpoint arrives.
+        Event last=_record.events[_record.count-1];
+        if ((last.failure && !e.failure) ||
+            (!last.failure && !e.failure && last.attempts && !e.attempts &&
+             !_record.events[_record.count-2].failure))
+            _record.events[_record.count-2]=last;
         _record.count--;
     }
     _record.events[_record.count++] = e;
@@ -241,7 +260,10 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
     @synchronized(self) {
         if (_record.count >= 2000) {
             _record.omitted = 1;
-            return;
+            // Do not discard late diagnostics solely because a large book
+            // filled the usual event quota. Reserve the tail for actionable
+            // events and final checkpoints. Fixed-width retention is unchanged.
+            if (!failure && !attempts) return;
         }
         [self append:(Event){stage, self.elapsed, (uint32_t)slot, (uint32_t)attempts, failure}];
     }
@@ -304,9 +326,17 @@ static NSString *summary(NSUUID *identifier, NSData *data) {
             NSData *data = [NSData dataWithContentsOfURL:url];
             if (!summary(key, data)) break;
             const Record *r = data.bytes;
-            Event last = r->events[r->count - 1];
+            Event last = r->events[r->count - 1], relevant=last;
+            // Successful packaging does not explain an earlier failed
+            // download. Keep final stage and most recent failure independent.
+            BOOL foundAttempt=last.attempts!=0;
+            for (NSInteger i=r->count-1;i>=0;i--) {
+                Event e=r->events[i];
+                if (e.failure) { relevant=e; break; }
+                if (!foundAttempt && e.attempts) { relevant=e; foundAttempt=YES; }
+            }
             summaryText = [NSString stringWithFormat:@"Operation %u, result %u, last stage %u, failure %u, attempts %u",
-                           r->events[0].stage, r->result, last.stage, last.failure, last.attempts];
+                           r->events[0].stage, r->result, last.stage, relevant.failure, relevant.attempts];
             break;
         }
     });

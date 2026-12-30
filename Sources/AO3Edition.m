@@ -131,8 +131,10 @@ NSDictionary *planAO3(xmlDocPtr x, NSOperation *operation) {
     NSString *title = trim(contents(h));
     NSMutableArray<FolioPart *> *parts = [NSMutableArray array];
     xmlNodePtr frontName = directTag(pref, @"h2", @"toc-heading");
+    NSString *frontLabel = frontName ? trim(contents(frontName)) : @"";
+    NSString *language = metaFrom(x)[@"language"];
     [parts addObject:onePart(body, NULL, pref, NULL, @"front",
-                             frontName ? trim(contents(frontName)) : @"Предисловие", @"preface.xhtml")];
+                             frontLabel.length ? frontLabel : FolioBookString(@"book.generated.preface",language), @"preface.xhtml")];
     NSMutableArray<NSValue *> *markers = [NSMutableArray array], *headings = [NSMutableArray array];
     BOOL legacy = NO, modern = NO;
     for (xmlNodePtr n = chap->children; n; n = n->next) {
@@ -206,8 +208,9 @@ NSDictionary *planAO3(xmlDocPtr x, NSOperation *operation) {
     }
     if (hasAfterwordContent(after)) {
         xmlNodePtr last = directTag(after, @"h2", @"toc-heading");
+        NSString *endLabel = last ? trim(contents(last)) : @"";
         [parts addObject:onePart(body, NULL, after, NULL, @"after",
-                                 last ? trim(contents(last)) : @"Послесловие", @"afterword.xhtml")];
+                                 endLabel.length ? endLabel : FolioBookString(@"book.generated.afterword",language), @"afterword.xhtml")];
     }
     return @{@"parts" : parts, @"url" : posted, @"rootTitle" : title};
 }

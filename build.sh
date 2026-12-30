@@ -89,7 +89,12 @@ with Path(sys.argv[1]).with_name('Feedback.plist').open('wb') as f:
 PY
 if [[ $MODE != beta-preview && $MODE != beta ]]; then
   cp -X Resources/Acknowledgments.txt "$APP/Contents/Resources/"
-  cp -X README.md "$APP/Contents/Resources/Руководство.txt"
+  if [[ $MODE == local ]]; then
+    cp -X README.md "$APP/Contents/Resources/Руководство.txt"
+  else
+    python3 Release/nonbeta.py "$MODE" "$APP" "$NAME"
+    cp -X "$APP/Contents/Resources/INSTALL.md" "$APP/Contents/Resources/Руководство.txt"
+  fi
 fi
 printf '\n' >> "$APP/Contents/Resources/Acknowledgments.txt"
 cat LICENSE >> "$APP/Contents/Resources/Acknowledgments.txt"
@@ -111,7 +116,7 @@ mkdir "$STAGE/image"
 ditto "$APP" "$STAGE/image/$BUNDLE"
 ln -s /Applications "$STAGE/image/Applications"
 cp -X "$APP/Contents/Resources/Руководство.txt" "$STAGE/image/Прочитайте меня.txt"
-if [[ $MODE == beta-preview || $MODE == beta ]]; then
+if [[ $MODE != local ]]; then
   cp -X "$APP/Contents/Resources/INSTALL.md" "$STAGE/image/INSTALL.md"
 fi
 if [[ $MODE == staging ]]; then
@@ -135,9 +140,7 @@ fi
 hdiutil detach -quiet "$STAGE/mount"
 MOUNTED=
 if [[ $MODE == local ]]; then
-  if [[ -e dist/Folio.app ]]; then mv dist/Folio.app "$STAGE/previous.app"; fi
-  ditto "$APP" dist/Folio.app
-  mv -f "$DMG" dist/Folio.dmg
+  python3 "$ROOT/Release/local_install.py" "$APP" "$DMG" "$ROOT/dist"
   shasum -a 256 dist/Folio.dmg
   exit 0
 fi
@@ -154,11 +157,9 @@ else
   PENDING=$OUT
   if [[ $MODE == release ]]; then cp "$STAGE/"*submission-id "$OUT/"; fi
 fi
+cp "$APP/Contents/Resources/"{NOTES,INSTALL}.md "$OUT/"
 if [[ $MODE == beta-preview || $MODE == beta ]]; then
-  cp "$APP/Contents/Resources/"{NOTES,INSTALL}.md "$OUT/"
   plutil -extract FolioDistribution raw "$APP/Contents/Info.plist" | tee "$OUT/STATUS.txt"
-else
-  cp Release/{NOTES,INSTALL}.md "$OUT/"
 fi
 mv "$DMG" "$STAGE/$ZIP" "$OUT/"
 cd "$OUT"

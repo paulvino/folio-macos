@@ -14,8 +14,15 @@ static void unavailable(NSString *reason) {
 - (NSString *)processAsset:(NSString *)raw at:(NSURL *)from {
     [self validateCancelled];
     NSString *r = trim(raw);
-    if (!r.length || [r hasPrefix:@"#"])
-        return r;
+    if (!r.length) return r;
+    if ([r hasPrefix:@"#"]) {
+        // Embedded SVG paint servers and other local fragments refer to this
+        // chapter. External CSS/SVG files have their own identifier namespace.
+        NSString *fragment = [r substringFromIndex:1];
+        NSString *h = fragment.stringByRemovingPercentEncoding ?: fragment;
+        NSString *mapped = h && [from isEqual:self.original] ? self.outputIDs[self.currentPart][h] : nil;
+        return mapped ? [@"#" stringByAppendingString:[self fragment:mapped]] : r;
+    }
     FolioRemoteImage *remote = nil;
     NSString *k, *ext, *mime;
     NSData *d = nil;
@@ -32,7 +39,7 @@ static void unavailable(NSString *reason) {
         ext = ([mime isEqual:@"image/jpeg"] ? @"jpg" : [mimes() allKeysForObject:mime].firstObject);
         if (!ext)
             unavailable(fmt(FolioString(@"resource.embedded"), mime));
-        if (self.dry && !self.pictures && ![ext isEqual:@"css"])
+        if (self.dry && !self.readingCoverReference && !self.pictures && ![ext isEqual:@"css"])
             return @"pending";
         NSString *b = [r substringFromIndex:comma.location + 1];
         if ([sig containsString:@";base64"])
@@ -44,13 +51,15 @@ static void unavailable(NSString *reason) {
     } else {
         if ([r hasPrefix:@"//"] || [NSURLComponents componentsWithString:r].scheme.length) {
             k = r;
-            NSString *existing = self.assets[k];
-            if (existing)
-                return existing;
             NSURLComponents *c = [NSURLComponents
                 componentsWithString:[r hasPrefix:@"//"] ? [@"https:" stringByAppendingString:r] : r];
             NSString *host = c.host ?: FolioString(@"download.unknown");
             FolioRemoteImage *item = [self remoteFor:r components:c];
+            if (!self.readingCoverReference)
+                item.usedOutsideCover = YES;
+            NSString *existing = self.assets[k];
+            if (existing)
+                return existing;
             remote = item;
             NSUInteger ordinal = item.slot;
             if (self.replacementDir && !item.offered) {
@@ -144,6 +153,15 @@ static void unavailable(NSString *reason) {
     if (self.nassets >= 10000)
         fail(FolioString(@"resource.count"));
     if (self.dry && ![ext isEqual:@"css"]) {
+        // A missing local first choice must let the following declared cover be
+        // fetched in the planning pass, not discovered for the first time at render.
+        if (self.readingCoverReference && !remote) {
+            if (!d && u) d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
+            if (self.total > FolioResourceLimit || d.length > FolioResourceLimit - self.total)
+                fail(FolioString(@"resource.limit"));
+            if (!d.length || !renderableRaster(d,ext))
+                unavailable(fmt(FolioString(@"resource.corrupt"), u.lastPathComponent ?: FolioString(@"resource.image")));
+        }
         if (self.pictures && !remote && [mime hasPrefix:@"image/"] && ![ext isEqual:@"svg"]) {
             if (!d && u)
                 d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:NULL];
@@ -203,7 +221,7 @@ static void unavailable(NSString *reason) {
             css = [[NSString alloc] initWithData:d encoding:NSWindowsCP1251StringEncoding];
         if (!css)
             fail(FolioString(@"css.decode"));
-        NSString *converted = [self css:css from:u ?: from];
+        NSString *converted = [self styleSheet:css from:u ?: from];
         if (!self.dry)
             writeText(converted, child(self.epub, n));
     } else if ([ext isEqual:@"svg"]) {

@@ -30,19 +30,49 @@
         unsigned char digest[CC_SHA256_DIGEST_LENGTH];
         CC_SHA256(d.bytes, (CC_LONG)d.length, digest);
         NSString *asset = self.imageDigests[[NSData dataWithBytes:digest length:sizeof digest]];
-        if (![cover.URLByDeletingLastPathComponent.path isEqual:self.imageJob.cacheRoot.path])
-            asset = nil;
-        if (asset && !oneOf(self.media[asset], @[@"image/jpeg", @"image/png"]))
-            asset = nil;
-        if (asset) {
-            // The chosen gallery picture already has a bounded copy in this book.
-            cn = asset;
-        } else {
-            NSData *processed = smallerImage(d, &kind, YES);
-            if (!oneOf(kind, @[@"jpg", @"png"]))
-                fail(FolioString(@"cover.convert"));
+        NSData *processed = smallerImage(d, &kind, YES);
+        if (!oneOf(kind, @[@"jpg", @"png"]))
+            fail(FolioString(@"cover.convert"));
+        NSString *mime=mimes()[kind];
+        cn=nil;
+        CGImageSourceRef source=CGImageSourceCreateWithData((__bridge CFDataRef)d,NULL);
+        BOOL still=source && CGImageSourceGetCount(source)==1;
+        if (source) CFRelease(source);
+        if (asset && still) {
+            NSString *bodyType=self.media[asset];
+            if ([bodyType isEqual:mime]) {
+                // Both representations originate in the same source raster.
+                // Keep one bounded copy at cover quality (the JPEG cover encoder
+                // is no more lossy than the ordinary illustration encoder).
+                NSURL *file=child(self.epub,asset);
+                NSData *existing=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:NULL];
+                if (![existing isEqual:processed]) writeData(processed,file);
+                if (processed!=d && [kind isEqual:@"jpg"])
+                    self.rasterSources[[@"EPUB/" stringByAppendingString:asset]]=d;
+                cn=asset;
+            } else if ([bodyType isEqual:@"image/png"] && [mime isEqual:@"image/jpeg"]) {
+                // A bounded lossless image from the very same source is at
+                // least as detailed as the independently encoded JPEG cover.
+                cn=asset;
+            }
+        }
+        if (!cn) {
+            // Different originals can produce identical final bytes. Equality,
+            // not name/path/size alone, proves that this is a safe shared copy.
+            for (NSString *n in [self.media.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                [self validateCancelled];
+                if (![self.media[n] isEqual:mime]) continue;
+                NSURL *file=child(self.epub,n);
+                if ([[NSFileManager.defaultManager attributesOfItemAtPath:file.path error:NULL] fileSize]!=processed.length)
+                    continue;
+                if ([processed isEqual:[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:NULL]]) {
+                    cn=n; break;
+                }
+            }
+        }
+        if (!cn) {
             cn = [@"cover" stringByAppendingPathExtension:kind];
-            self.media[cn] = mimes()[kind];
+            self.media[cn] = mime;
             if (processed != d && [kind isEqual:@"jpg"])
                 self.rasterSources[[@"EPUB/" stringByAppendingString:cn]] = d;
             writeData(processed, child(self.epub, cn));
@@ -58,30 +88,34 @@
     NSString *top = [NSString stringWithFormat:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?><html "
                                                @"xmlns=\"%@\" xmlns:epub=\"%@\" xml:lang=\"%@\" lang=\"%@\">",
                                                XHTML, OPS, esc(lang), esc(lang)];
+    NSString *serviceLanguage=self.bookLanguage ?: lang;
+    NSString *coverLabel=esc(FolioBookString(@"book.generated.cover",serviceLanguage));
+    NSString *contentsLabel=esc(FolioBookString(@"book.generated.contents",serviceLanguage));
+    NSString *pagesLabel=esc(FolioBookString(@"book.generated.pages",serviceLanguage));
     BOOL coverPage = hasCover && (self.manualCover || !self.sourceCoverVisible);
     if (coverPage)
         writeText(
-            [NSString stringWithFormat:@"%@<head><title>Обложка</title><link rel=\"stylesheet\" "
+            [NSString stringWithFormat:@"%@<head><title>%@</title><link rel=\"stylesheet\" "
                                        @"href=\"folio-base.css\"/></head><body class=\"folio-cover\"><img "
-                                       @"src=\"%@\" alt=\"Обложка\"/></body></html>",
-                                       top, esc(cn)],
+                                       @"src=\"%@\" alt=\"%@\"/></body></html>",
+                                       top, coverLabel, esc(cn), coverLabel],
             child(self.epub, @"cover.xhtml"));
     if (self.progress)
         self.progress((FolioProgress){ .stage = FolioContents });
     NSArray *nav = [self toc];
     NSInteger index = 0;
     NSString *ol = [self renderNav:nav ncx:NO counter:&index];
-    NSMutableString *pages = [NSMutableString stringWithString:
-        @"<nav epub:type=\"page-list\" hidden=\"hidden\"><h2>Страницы</h2><ol>"];
+    NSMutableString *pages = [NSMutableString stringWithFormat:
+        @"<nav epub:type=\"page-list\" hidden=\"hidden\"><h2>%@</h2><ol>",pagesLabel];
     NSUInteger page = 0;
     for (NSString *href in self.pageLinks)
         [pages appendFormat:@"<li><a href=\"%@\">%lu</a></li>", esc(href), (unsigned long)++page];
     [pages appendString:@"</ol></nav>"];
     NSString *points = [self renderNav:nav ncx:YES counter:&index];
     writeText(
-        [NSString stringWithFormat:@"%@<head><title>Оглавление</title></head><body><nav epub:type=\"toc\" "
-                                   @"id=\"toc\"><h1>Оглавление</h1>%@</nav>%@</body></html>",
-                                   top, ol, pages],
+        [NSString stringWithFormat:@"%@<head><title>%@</title></head><body><nav epub:type=\"toc\" "
+                                   @"id=\"toc\"><h1>%@</h1>%@</nav>%@</body></html>",
+                                   top, contentsLabel, contentsLabel, ol, pages],
         child(self.epub, @"nav.xhtml"));
     writeText(
         [NSString stringWithFormat:

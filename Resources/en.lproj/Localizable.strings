@@ -28,6 +28,12 @@
 "archive.failed" = "The system archive utility could not create the EPUB.";
 "book.author" = "Author";
 "book.details" = "Book details";
+"book.generated.afterword" = "Afterword";
+"book.generated.contents" = "Contents";
+"book.generated.cover" = "Cover";
+"book.generated.image" = "Image unavailable #%@%@";
+"book.generated.pages" = "Pages";
+"book.generated.preface" = "Preface";
 "book.titleHint" = "Book title";
 "book.authorHint" = "Author name";
 "book.title" = "Title";
@@ -60,6 +66,7 @@
 "cover.types" = "Choose a JPEG, PNG, AVIF, GIF or WebP image.";
 "cover.unsupported" = "Unsupported cover file";
 "cover.verify" = "Could not verify the cover in the EPUB. The book was not saved.";
+"css.anchor" = "Cannot safely preserve a CSS selector for an invalid or repeated source ID. Export stopped to preserve the original layout.";
 "css.decode" = "Could not decode CSS.";
 "css.external" = "Omitted an external stylesheet. Save the CSS locally to keep all formatting.";
 "css.import" = "Omitted an external CSS import. Save the stylesheet locally.";
@@ -117,7 +124,9 @@
 "epub.media" = "Unsupported media, scripts, media overlays or external manifest resources. No downloads were made.";
 "epub.new" = "Choose another folder or a new name. Save to a new file.";
 "epub.none" = "No cover";
-"epub.offline" = "Offline copy. Details are read-only. Reset restores the original cover setting.";
+"epub.offline" = "Offline editing. Change title, author or cover. Reset restores the original cover setting.";
+"epub.proseBudget" = "Original layout was kept in a large chapter so the book remains readable.";
+"epub.proseCSS" = "Original paragraph layout was kept where the source stylesheet could not be classified safely.";
 "epub.protection" = "Rights, loans or unsupported encryption detected. Only IDPF or Adobe font obfuscation is supported.";
 "epub.renditions" = "Books with multiple renditions are unsupported.";
 "epub.signature" = "Editing would invalidate the digital signature. Signed books are unsupported.";
@@ -153,12 +162,12 @@
 "history.title" = "Recent Operations · %lu of %lu";
 "history.unavailable" = "History unavailable";
 "home.title" = "Convert HTML and optimize EPUB";
-"html.anchor" = "Duplicate HTML anchor in the same part: %@.";
 "html.base" = "HTML documents with a base URL are unsupported. Use an HTML book export instead.";
 "html.changed" = "The HTML structure has changed. Choose the file again.";
 "html.font" = "The obsolete font size attribute may look different.";
 "html.interactive" = "Skipped interactive element <%@>.";
 "html.invalid" = "A converted chapter still contains markup incompatible with EPUB.";
+"html.incomplete" = "Folio could not read the entire HTML file: %@. Export stopped to avoid losing part of the book.";
 "html.parse" = "Could not parse HTML: %@";
 "html.read" = "Could not read the HTML file.";
 "html.responsive" = "Selected a single version of each responsive image for the ebook.";
@@ -169,6 +178,7 @@
 "image.bounds" = "Could not limit image size.";
 "image.frame" = "Could not resize an animation frame.";
 "image.limit" = "Animation too large.";
+"image.relink" = "Cannot safely update all references to an image that needs a different file format.";
 "image.resize" = "Could not resize the image.";
 "image.save" = "Could not save the resized image.";
 "image.saveAnimation" = "Could not save the animation.";
@@ -199,6 +209,10 @@
 "log.disabled" = "Downloads disabled";
 "log.download" = "Downloading images";
 "log.empty" = "Empty image skipped";
+"log.epubOpen" = "Opening EPUB";
+"log.epubOptimize" = "Optimizing EPUB";
+"log.epubInput" = "Input EPUB %u bytes\n";
+"log.removeCover" = "Removing cover";
 "log.error" = "Error";
 "log.event" = "+%u ms · %@";
 "log.export" = "HTML → EPUB export";
@@ -269,6 +283,7 @@
 "report.empty" = "Images skipped without a usable source: %lu. Text descriptions are kept when present in the HTML.";
 "report.forbidden" = ", including HTTP 403 responses: %lu";
 "report.image" = "Image #%lu: %@ – %@.";
+"report.imageSlots" = "Reserved image numbers can be skipped. Use the numbers from the report in this version of Folio; recheck any older image folder before saving.";
 "report.missing" = "Unavailable external resources: %lu%@. Missing images have numbered placeholders. To replace them, select a folder with files named 1.jpg, 2.png, etc.";
 "report.retry" = "Retry Missing Images";
 "report.row" = "Image #%lu – %@ – %@";

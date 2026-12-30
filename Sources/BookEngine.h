@@ -31,7 +31,7 @@ BOOL FolioSameFile(NSURL *source, NSURL *target);
 @end
 @interface FolioImageReview : NSObject
 @property NSUInteger total, pending, skipped;
-@property BOOL retryAvailable;
+@property BOOL retryAvailable, slotWarning;
 @property(copy) NSArray<FolioMissingImage *> *missing;
 - (NSArray<NSString *> *)localizedLines;
 @end

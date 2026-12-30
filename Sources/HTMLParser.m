@@ -5,7 +5,10 @@ NSString *trim(NSString *s) {
 }
 NSString *tag(xmlNodePtr p) { return p && p->type == XML_ELEMENT_NODE ? S(p->name).lowercaseString : @""; }
 NSString *get(xmlNodePtr p, NSString *k) {
-    xmlChar *v = xmlGetProp(p, BAD_CAST k.UTF8String);
+    xmlChar *v;
+    if ([k isEqual:@"epub:type"] && p && p->doc && p->doc->type!=XML_HTML_DOCUMENT_NODE)
+        v=xmlGetNsProp(p,BAD_CAST "type",BAD_CAST OPS.UTF8String);
+    else v=xmlGetProp(p,BAD_CAST k.UTF8String);
     NSString *s = S(v);
     xmlFree(v);
     return s;
@@ -202,10 +205,20 @@ xmlDocPtr parseHTML(NSData *d, NSURL *u) {
             : ([head rangeOfString:@"charset" options:NSCaseInsensitiveSearch].location != NSNotFound
                    ? nil
                    : @"windows-1251");
-    x = htmlReadMemory(d.bytes, (int)d.length, url, encoding.UTF8String,
-                       HTML_PARSE_RECOVER | HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING);
-    if (!x || !xmlDocGetRootElement(x))
-        fail(fmt(FolioString(@"html.parse"), u.lastPathComponent));
+    // htmlReadMemory may return a non-empty *prefix* on a resource-limit
+    // error. Keep tolerant HTML recovery, but never accept a stopped parser.
+    htmlParserCtxtPtr ctxt = htmlNewParserCtxt();
+    if (!ctxt) fail(fmt(FolioString(@"html.parse"), u.lastPathComponent));
+    x = htmlCtxtReadMemory(ctxt, d.bytes, (int)d.length, url, encoding.UTF8String,
+                           HTML_PARSE_RECOVER | HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING);
+    const xmlError *err = xmlCtxtGetLastError(ctxt);
+    BOOL incomplete = err && (err->level >= XML_ERR_FATAL || err->code == XML_ERR_INTERNAL_ERROR ||
+                              err->code == XML_ERR_NO_MEMORY);
+    htmlFreeParserCtxt(ctxt);
+    if (!x || !xmlDocGetRootElement(x) || incomplete) {
+        if (x) xmlFreeDoc(x);
+        fail(fmt(incomplete ? FolioString(@"html.incomplete") : FolioString(@"html.parse"), u.lastPathComponent));
+    }
     return x;
 }
 // Validate the full tag, not just its first two letters. Preserve source casing/subtags.

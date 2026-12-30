@@ -137,9 +137,17 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
     if (best) report();
     else if (self.progress) self.progress((FolioProgress){ .stage = FolioZip });
     checkpoint();
-    NSDictionary *types = [Publication inspectFiles:input];
+    NSDictionary *types = [Publication inspectFiles:input checkpoint:checkpoint];
     NSMutableDictionary *files = [input mutableCopy];
     NSMutableDictionary *edges = [NSMutableDictionary dictionary];
+    NSMutableDictionary *paths=[NSMutableDictionary dictionary], *newMedia=[NSMutableDictionary dictionary];
+    NSMutableSet *reservedNames=[NSMutableSet set];
+    for (NSString *p in files) {
+        [reservedNames addObject:p.precomposedStringWithCanonicalMapping.lowercaseString];
+        for (NSString *parent=p.stringByDeletingLastPathComponent;parent.length;
+             parent=parent.stringByDeletingLastPathComponent)
+            [reservedNames addObject:parent.precomposedStringWithCanonicalMapping.lowercaseString];
+    }
     BOOL changed = NO;
     NSUInteger expanded = 0;
     for (NSData *file in input.objectEnumerator) expanded += file.length;
@@ -156,7 +164,22 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
             else {
                 NSString *ext = [mime substringFromIndex:6];
                 NSData *scaled = smallerImage(files[path],&ext,NO);
-                if (![mimes()[ext] isEqual:mime]) fail(FolioString(@"image.bounds"));
+                NSString *converted=mimes()[ext];
+                if (![converted isEqual:mime]) {
+                    if (![@[@"image/jpeg",@"image/png"] containsObject:converted])
+                        fail(FolioString(@"image.bounds"));
+                    NSString *stem=path.stringByDeletingPathExtension;
+                    NSString *target=[stem stringByAppendingPathExtension:ext];
+                    NSUInteger serial=0;
+                    NSString *originalKey=path.precomposedStringWithCanonicalMapping.lowercaseString;
+                    while ([reservedNames containsObject:target.precomposedStringWithCanonicalMapping.lowercaseString] &&
+                           ![target.precomposedStringWithCanonicalMapping.lowercaseString isEqual:originalKey])
+                        target=[[stem stringByAppendingFormat:@"-folio-%lu",(unsigned long)++serial] stringByAppendingPathExtension:ext];
+                    [reservedNames addObject:target.precomposedStringWithCanonicalMapping.lowercaseString];
+                    paths[path]=target; newMedia[path]=converted;
+                    self.rasterSources[target]=input[path];
+                    mime=converted;
+                }
                 files[path] = scaled;
             }
             edge = rasterEdge(files[path],mime,&still);
@@ -166,25 +189,44 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
             changed = YES;
         }
         if (still && [@[@"image/jpeg",@"image/png"] containsObject:mime] && edge >= 640 &&
-            [files[path] length] >= 98304) edges[path] = @(edge);
+            [files[path] length] >= 98304) edges[paths[path] ?: path] = @(edge);
     }
+    if (paths.count) {
+        checkpoint();
+        files=[[Publication remapRasters:files types:types paths:paths media:newMedia] mutableCopy];
+        checkpoint();
+        types=[Publication inspectFiles:files checkpoint:checkpoint];
+    }
+    // Metadata belongs to the same candidate as the compressed archive.
+    // A real content change can add a few bytes to the OPF; stamp it before
+    // choosing by the complete ZIP length, not after the budget decision.
+    NSMutableDictionary *(^ready)(NSDictionary *)=^NSMutableDictionary *(NSDictionary *candidate) {
+        NSMutableDictionary *prepared=[candidate mutableCopy];
+        if (self.finalizePublicationMetadata) self.finalizePublicationMetadata(prepared);
+        return prepared;
+    };
     NSData *archive = changed ? nil : original;
     if (!archive || archive.length > EPUBBudget) {
         @autoreleasepool {
-            NSData *packed = PackPublication(files,checkpoint);
-            if (!archive || packed.length < archive.length) archive = packed;
+            NSMutableDictionary *candidate=ready(files);
+            NSData *packed = PackPublication(candidate,checkpoint);
+            if (!archive || packed.length < archive.length) {
+                files=candidate;
+                archive=packed;
+            }
         }
     }
     best = archive.length;
     report();
     if (best > EPUBBudget) {
-        NSDictionary *merged = [Publication mergeDuplicates:files types:types];
+        NSDictionary *merged = [Publication mergeDuplicates:files types:types checkpoint:checkpoint];
         if (merged) @autoreleasepool {
-            NSData *packed = PackPublication(merged,checkpoint);
+            NSMutableDictionary *candidate=ready(merged);
+            NSData *packed = PackPublication(candidate,checkpoint);
             if (packed.length < best) {
-                files = [merged mutableCopy];
-                archive = packed;
-                best = packed.length;
+                files=candidate;
+                archive=packed;
+                best=packed.length;
                 report();
             }
         }
@@ -192,7 +234,7 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
     NSMutableDictionary *weights = [NSMutableDictionary dictionary];
     if (best > EPUBBudget) for (NSString *path in edges) @autoreleasepool {
         checkpoint();
-        if (files[path]) weights[path] = @(PackedLength(files[path]));
+        if (files[path]) weights[path] = @(PackedLengthChecked(files[path],checkpoint));
     }
     // Per-entry savings guide selection only. Always measure the complete new ZIP.
     const NSUInteger caps[] = {FolioImageEdge,1080,960};
@@ -203,6 +245,9 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
             return r == NSOrderedSame ? [a compare:b] : r;
         }];
         NSUInteger saved = 0;
+        // Keep the accepted file map/weights until the complete new archive
+        // is actually smaller. Images share NSData objects until replaced.
+        NSMutableDictionary *candidate=[files mutableCopy], *candidateWeights=[weights mutableCopy];
         for (NSString *path in order) @autoreleasepool {
             checkpoint();
             BOOL png = [types[path] isEqual:@"image/png"];
@@ -210,16 +255,19 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
             if (weight < 98304 || (png && (pass != 1 || edge <= caps[pass]))) continue;
             NSData *source = self.rasterSources[path] ?: input[path];
             NSData *trial = render(source,png,MIN(edge,caps[pass]),qualities[pass]);
-            NSUInteger cost = PackedLength(trial);
-            if (cost >= weight || trial.length > [files[path] length]) continue;
-            files[path] = trial;
-            weights[path] = @(cost);
+            NSUInteger cost = PackedLengthChecked(trial,checkpoint);
+            if (cost >= weight || trial.length > [candidate[path] length]) continue;
+            candidate[path] = trial;
+            candidateWeights[path] = @(cost);
             saved += weight-cost;
             if (saved >= best-EPUBBudget) break;
         }
         if (!saved) continue;
-        NSData *trial = PackPublication(files,checkpoint);
+        if (self.finalizePublicationMetadata) self.finalizePublicationMetadata(candidate);
+        NSData *trial = PackPublication(candidate,checkpoint);
         if (trial.length < best) {
+            files=candidate;
+            weights=candidateWeights;
             archive = trial;
             best = trial.length;
             report();
@@ -232,9 +280,9 @@ static NSData *render(NSData *source, BOOL png, NSUInteger edge, CGFloat quality
         if (getenv("FOLIO_TEST_INVALID_ZIP"))
             archive = [archive subdataWithRange:NSMakeRange(0,archive.length-1)];
 #endif
-        NSDictionary *verified = ReadPublicationZIP(archive);
+        NSDictionary *verified = ReadPublicationZIPChecked(archive,checkpoint);
         if (![verified isEqual:files]) fail(FolioString(@"archive.failed"));
-        NSDictionary *finalTypes = [Publication inspectFiles:verified];
+        NSDictionary *finalTypes = [Publication inspectFiles:verified checkpoint:checkpoint];
         for (NSString *path in finalTypes) @autoreleasepool {
             checkpoint();
             NSString *mime = finalTypes[path];

@@ -1,3 +1,5 @@
+import os
+import xml.etree.ElementTree as ET
 import random
 import struct
 import subprocess
@@ -63,7 +65,7 @@ def png_samples(data,points):
  return w,h,samples
 
 def main():
- app=Path(__file__).resolve().parents[1]/"dist"/"Folio.app"/"Contents"/"MacOS"/"Folio"
+ app=Path(os.environ.get("FOLIO_BINARY",str(Path(__file__).resolve().parents[1]/"dist"/"Folio.app"/"Contents"/"MacOS"/"Folio")))
  raw=generate(); assert len(raw)>1024*1024
  with tempfile.TemporaryDirectory(prefix="folio-raster-detail-") as directory:
   f=Path(directory);(f/"gradient.png").write_bytes(raw)
@@ -71,7 +73,10 @@ def main():
   subprocess.run([app,"--convert",f/"book.html",f/"book.epub","--cover",f/"gradient.png"],check=True,capture_output=True)
   with zipfile.ZipFile(f/"book.epub") as zip:
    print("Synthetic lossless PNG gradient+glyph input",len(raw),"bytes",W,H)
-   for name in ("EPUB/asset-00001.png","EPUB/cover.png"):
+   opf=ET.fromstring(zip.read("EPUB/content.opf"))
+   cover=[i.get("href") for i in opf.iter("{http://www.idpf.org/2007/opf}item") if i.get("properties")=="cover-image"]
+   assert len(cover)==1
+   for name in ("EPUB/asset-00001.png","EPUB/"+cover[0]):
     out=zip.read(name)
     w,h,s=png_samples(out,[("stroke",LEFT+DOT//2,TOP+DOT//2),("paper",LEFT+DOT*3+DOT//2,TOP+DOT//2),("dark",500,1100),("light",1700,1100),("alpha",1200,2010)])
     assert abs(w/h-W/H)<0.004,(w,h)

@@ -23,10 +23,12 @@ class Images(unittest.TestCase):
         for file in ('a.png','b.png'):(b.p/file).write_bytes(raw)
         b.html('<p><img src="a.png" alt="1"><img src="b.png" alt="2"></p>')
         b.runapp('--cover',b.p/'a.png')
-        files,_,_=b.read()
+        files,opf,_=b.read()
         self.assertEqual(len([s for s in files if 'asset-' in s]),1)
         self.assertEqual(files['EPUB/chapter-0001.xhtml'].count(b'asset-00001.jpg'),2)
-        for name in ('asset-00001.jpg','cover.jpg'):
+        cover=[i.get('href') for i in opf.iter(test_folio.OPF+'item') if i.get('properties')=='cover-image']
+        self.assertEqual(cover,['asset-00001.jpg'])
+        for name in ('asset-00001.jpg',cover[0]):
             data=files['EPUB/'+name]
             self.assertTrue(data.startswith(b'\xff\xd8'))
             self.assertLess(len(data),len(raw)//3)
@@ -53,9 +55,11 @@ class Images(unittest.TestCase):
         file.write_bytes(raw)
         b.html('<img src="flat.png">')
         b.runapp('--cover',file)
-        files,_,_=b.read()
-        for prefix in ('EPUB/asset-00001.', 'EPUB/cover.'):
-            name=next(n for n in files if n.startswith(prefix) and n.endswith(('.png','.jpg')))
+        files,opf,_=b.read()
+        cover=[i.get('href') for i in opf.iter(test_folio.OPF+'item') if i.get('properties')=='cover-image']
+        self.assertEqual(len(cover),1)
+        source=next(n for n in files if n.startswith('EPUB/asset-00001.') and n.endswith(('.png','.jpg')))
+        for name in (source,'EPUB/'+cover[0]):
             out=b.p/name.split('/')[-1]
             out.write_bytes(files[name])
             info=subprocess.check_output(['sips','-g','pixelWidth','-g','pixelHeight',out],text=True)

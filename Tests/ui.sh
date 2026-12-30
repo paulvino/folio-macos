@@ -50,6 +50,8 @@ for interface, book in [('en','fr-CA'), ('ru','fr-CA')]:
         opf = ET.fromstring(z.read('EPUB/content.opf'))
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}language') == book
         assert opf.findtext('.//{http://purl.org/dc/elements/1.1/}title') == 'Synthetic title'
+        nav = ET.fromstring(z.read('EPUB/nav.xhtml'))
+        assert nav.findtext('.//{*}h1') == 'Contents' and nav.findtext('.//{*}h2') == 'Pages'
 for lang in ('en','ru'):
     with zipfile.ZipFile(f'build/redesign-edited-{lang}.epub') as z:
         assert not z.testzip()

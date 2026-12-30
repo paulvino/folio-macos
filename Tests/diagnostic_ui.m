@@ -5,6 +5,30 @@
 #endif
 #import "MockRelay.h"
 #import "CoverGallery.h"
+#import <objc/runtime.h>
+// Keep the real image decoder, but hold a synthetic A behind a test gate.
+// A queue regression cannot masquerade as progress: main-thread decoding
+// asserts immediately instead of blocking the entire AppKit test.
+static dispatch_semaphore_t coverStarted, coverRelease;
+@interface FolioPicture (AsyncProbe)
+- (NSImage *)probeThumbnail;
+@end
+@implementation FolioPicture (AsyncProbe)
+- (NSImage *)probeThumbnail {
+    assert(!NSThread.isMainThread);
+    if ([self.url.lastPathComponent isEqual:@"cover-blocked.png"]) {
+        dispatch_semaphore_signal(coverStarted);
+        assert(dispatch_semaphore_wait(coverRelease,dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC))==0);
+    }
+    return [self probeThumbnail];
+}
+@end
+static void installCoverProbe(void) {
+    coverStarted=dispatch_semaphore_create(0);
+    coverRelease=dispatch_semaphore_create(0);
+    method_exchangeImplementations(class_getInstanceMethod(FolioPicture.class,@selector(thumbnail)),
+                                   class_getInstanceMethod(FolioPicture.class,@selector(probeThumbnail)));
+}
 @interface TestComposer : NSObject
 @property(copy) NSArray *recipients;
 @property(copy) NSString *subject;
@@ -78,6 +102,21 @@ static NSView *waitFor(NSWindow *parent, NSString *title) {
 static void settle(void) {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
 }
+static void waitForCover(Controller *controller) {
+    for (int i=0;i<60 && [[controller valueForKey:@"coverPending"] boolValue];i++)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+    assert(![[controller valueForKey:@"coverPending"] boolValue]);
+}
+static void waitForCoverWorker(Controller *controller) {
+    NSOperationQueue *queue=[controller valueForKey:@"coverQueue"];
+    for (int i=0;i<80 && queue.operationCount;i++)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+    assert(!queue.operationCount);
+    settle(); // process any completion already enqueued on the main queue
+}
+static void waitForBlockedCover(void) {
+    assert(dispatch_semaphore_wait(coverStarted,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
+}
 // Only the synthetic view, never the desktop or a system panel.
 static void capture(NSView *view, NSString *name) {
     settle();
@@ -127,6 +166,7 @@ int main(void) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
+        installCoverProbe();
         Controller *controller = [Controller new];
         [controller applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
         NSWindow *win = [controller valueForKey:@"win"];
@@ -285,11 +325,37 @@ int main(void) {
         [controller load:dest];
         assert([controller useCover:picture.url]);
         NSImageView *thumbnail = [controller valueForKey:@"coverPreview"];
+        assert([[controller valueForKey:@"coverPending"] boolValue]);
+        waitForCover(controller);
         NSImage *chosen = thumbnail.image;
         for (int i=0; i<10 && ![[controller valueForKey:@"metadataReady"] boolValue]; i++) settle();
         assert([controller valueForKey:@"publication"] && network.hidden && advanced.hidden);
         assert(chosen && chosen == thumbnail.image && [[controller valueForKey:@"cover"] isEqual:picture.url]);
         assert(title.enabled && [title.stringValue isEqual:@"Synthetic title"]);
+        // A slow request cannot block selecting B, nor overwrite its
+        // accepted image after completion. Reset also invalidates a request.
+        NSURL *slow=[NSURL fileURLWithPath:@"build/cover-blocked.png"];
+        [NSFileManager.defaultManager removeItemAtURL:slow error:NULL];
+        assert([NSFileManager.defaultManager copyItemAtURL:picture.url toURL:slow error:NULL]);
+        NSButton *convert=[controller valueForKey:@"convert"];
+        assert([controller useCover:slow]);
+        waitForBlockedCover();
+        assert(!convert.enabled && [[controller valueForKey:@"coverPending"] boolValue]);
+        assert([controller useCover:picture.url]);
+        waitForCover(controller);
+        chosen=thumbnail.image;
+        assert(chosen && [[controller valueForKey:@"cover"] isEqual:picture.url] && convert.enabled);
+        dispatch_semaphore_signal(coverRelease);
+        waitForCoverWorker(controller);
+        assert(thumbnail.image==chosen && [[controller valueForKey:@"cover"] isEqual:picture.url]);
+        assert([controller useCover:slow]);
+        waitForBlockedCover();
+        [controller clearCover:nil];
+        dispatch_semaphore_signal(coverRelease);
+        waitForCoverWorker(controller);
+        assert(![controller valueForKey:@"cover"] && convert.enabled);
+        assert([controller useCover:picture.url]); waitForCover(controller);
+        chosen=thumbnail.image; assert(chosen);
         capture(win.contentView, @"publication");
         NSURL *copy = [NSURL fileURLWithPath:[NSString stringWithFormat:@"build/test-%@.epub",NSUUID.UUID.UUIDString]];
         [controller setWorking:YES];
@@ -316,7 +382,18 @@ int main(void) {
         [controller clearCover:nil];
         assert(!thumbnail.image && ![[controller valueForKey:@"removeCover"] boolValue]);
         [controller load:copy];
+        assert([controller useCover:slow]); waitForBlockedCover();
         for (int i=0; i<10 && ![[controller valueForKey:@"metadataReady"] boolValue]; i++) settle();
+        // Metadata may have cached the original while manual A was blocked.
+        // Unsupported B supersedes A and must immediately reveal that original.
+        NSImage *original=[controller valueForKey:@"originalThumbnail"];
+        assert(original && [[controller valueForKey:@"coverPending"] boolValue] && !thumbnail.image);
+        NSURL *unsupported=[NSURL fileURLWithPath:@"build/cover-unsupported.txt"];
+        assert(![controller useCover:unsupported]);
+        assert(![[controller valueForKey:@"coverPending"] boolValue] && thumbnail.image==original);
+        [(NSButton *)waitFor(win,FolioString(@"action.ok")) performClick:nil]; settle();
+        dispatch_semaphore_signal(coverRelease); waitForCoverWorker(controller);
+        assert(thumbnail.image==original && ![controller valueForKey:@"cover"]);
         assert([[controller valueForKey:@"pictures"] count] == 2 && thumbnail.image);
         assert([controller valueForKey:@"cover"] == nil);
         NSMenuItem *galleryItem=[controller valueForKey:@"galleryButton"]; assert(galleryItem.enabled);
@@ -324,6 +401,22 @@ int main(void) {
         waitFor(win,FolioString(@"action.close"));
         closeSheet(win);
         assert(thumbnail.image);
+        // Changing the input invalidates the outstanding selected cover,
+        // including its preview, while preserving the original of the new book.
+        assert([controller useCover:slow]);
+        waitForBlockedCover();
+        [controller resetInput:nil];
+        dispatch_semaphore_signal(coverRelease); waitForCoverWorker(controller);
+        assert(!thumbnail.image && ![controller valueForKey:@"cover"]);
+        [controller load:copy];
+        for (int i=0;i<20 && ![[controller valueForKey:@"metadataReady"] boolValue];i++) settle();
+        assert(thumbnail.image && ![controller valueForKey:@"cover"]);
+        assert([controller useCover:slow]); waitForBlockedCover();
+        [controller load:source];
+        dispatch_semaphore_signal(coverRelease); waitForCoverWorker(controller);
+        for (int i=0;i<20 && (![[controller valueForKey:@"metadataReady"] boolValue] || [[controller valueForKey:@"scanning"] boolValue]);i++) settle();
+        assert(!thumbnail.image && ![controller valueForKey:@"cover"]);
+        printf("Cover previews: off-main decoder, A→B, clear, reset and input change OK.\n");
         [controller resetInput:nil];
         assert(!network.hidden && !title.enabled && advanced.hidden);
         // Use the real drop destination, not a reconstruction of its selected state.

@@ -9,23 +9,48 @@ static void requireZIP(BOOL ok) {
 static unsigned u16(const Byte *p) { return p[0] | p[1] << 8; }
 static unsigned u32(const Byte *p) { return u16(p) | u16(p+2) << 16; }
 
-static NSData *unpack(const Byte *data, unsigned packed, unsigned size, unsigned method) {
+// A single entry can be 64 MiB. Keep the existing memory/ZIP limits and
+// buffers, but give operation cancellation a chance between zlib chunks.
+static const NSUInteger ZIPChunk=256*1024;
+static NSData *unpack(const Byte *data, unsigned packed, unsigned size, unsigned method,
+                      void (^checkpoint)(void)) {
+    if (checkpoint) checkpoint();
     if (!method) {
         requireZIP(size == packed);
-        return [NSData dataWithBytes:data length:size];
+        NSData *result=[NSData dataWithBytes:data length:size];
+        if (checkpoint) checkpoint();
+        return result;
     }
     requireZIP(method == 8);
     NSMutableData *out = [NSMutableData dataWithLength:size + 1];
     z_stream s = {.next_in=(Bytef *)data, .avail_in=packed, .next_out=out.mutableBytes, .avail_out=size+1};
     requireZIP(inflateInit2(&s, -MAX_WBITS) == Z_OK);
-    int status = inflate(&s, Z_FINISH);
-    inflateEnd(&s);
-    requireZIP(status == Z_STREAM_END && s.total_out == size && s.total_in == packed);
+    int status;
+    @try {
+        if (!checkpoint) status=inflate(&s,Z_FINISH);
+        else {
+            s.avail_in=0;
+            do {
+                checkpoint();
+                requireZIP(s.total_out<out.length);
+                if (!s.avail_in && s.total_in<packed)
+                    s.avail_in=(uInt)MIN(ZIPChunk,packed-s.total_in);
+                s.avail_out=(uInt)MIN(ZIPChunk,out.length-s.total_out);
+                status=inflate(&s,Z_NO_FLUSH);
+            } while (status==Z_OK);
+            checkpoint();
+        }
+        requireZIP(status == Z_STREAM_END && s.total_out == size && s.total_in == packed);
+    } @finally {
+        inflateEnd(&s);
+    }
     out.length = size;
     return out;
 }
 
-NSDictionary *ReadPublicationZIP(NSData *bytes) {
+NSDictionary *ReadPublicationZIP(NSData *bytes) { return ReadPublicationZIPChecked(bytes,nil); }
+NSDictionary *ReadPublicationZIPChecked(NSData *bytes, void (^checkpoint)(void)) {
+    if (checkpoint) checkpoint();
     const Byte *b = bytes.bytes;
     NSUInteger end = bytes.length;
     requireZIP(end >= 22 && end <= 256 * 1024 * 1024);
@@ -33,6 +58,7 @@ NSDictionary *ReadPublicationZIP(NSData *bytes) {
     while (u32(b+tail) != 0x06054b50 || tail + 22 + u16(b+tail+20) != end) {
         requireZIP(tail && end-tail < 65557);
         tail--;
+        if (checkpoint && !(tail & 1023)) checkpoint();
     }
     const Byte *e = b+tail;
     NSUInteger count = u16(e+10), directory = u32(e+16), pos = directory, total = 0;
@@ -42,6 +68,7 @@ NSDictionary *ReadPublicationZIP(NSData *bytes) {
     NSMutableSet *names = [NSMutableSet set];
     NSMutableIndexSet *used = [NSMutableIndexSet indexSet];
     for (NSUInteger i=0; i<count; i++) @autoreleasepool {
+        if (checkpoint) checkpoint();
         requireZIP(pos + 46 <= tail);
         const Byte *c = b+pos;
         unsigned flags = u16(c+8), method = u16(c+10), length = u16(c+28);
@@ -88,13 +115,14 @@ NSDictionary *ReadPublicationZIP(NSData *bytes) {
             fail(FolioString(@"epub.protection"));
         total += size;
         requireZIP(size <= 64*1024*1024 && total <= 320*1024*1024 && (!folder || !size));
-        NSData *data = unpack(b+start,(unsigned)packed,(unsigned)size,method);
+        NSData *data = unpack(b+start,(unsigned)packed,(unsigned)size,method,checkpoint);
         requireZIP(crc32(0,data.bytes,(uInt)size) == u32(c+16));
         if ([name isEqual:@"mimetype"])
             requireZIP(!offset && !method && !u16(local+28));
         if (!folder) files[name] = data;
     }
     requireZIP(pos == tail && [files[@"mimetype"] isEqual:[@"application/epub+zip" dataUsingEncoding:NSUTF8StringEncoding]]);
+    if (checkpoint) checkpoint();
     return files;
 }
 
@@ -107,19 +135,43 @@ static void put32(NSMutableData *d, NSUInteger n) {
     put16(d,n);
     put16(d,n>>16);
 }
-static NSData *compressEntry(NSData *data) {
+static NSData *compressEntry(NSData *data, void (^checkpoint)(void)) {
+    if (checkpoint) checkpoint();
     if (data.length < 64) return data;
     NSMutableData *out = [NSMutableData dataWithLength:data.length];
     z_stream s = {.next_in=(Bytef *)data.bytes, .avail_in=(uInt)data.length,
                   .next_out=out.mutableBytes, .avail_out=(uInt)out.length};
     requireZIP(deflateInit2(&s,9,Z_DEFLATED,-MAX_WBITS,8,Z_DEFAULT_STRATEGY) == Z_OK);
-    int result = deflate(&s,Z_FINISH);
-    deflateEnd(&s);
-    if (result != Z_STREAM_END) return data;
-    out.length = s.total_out;
-    return out;
+    int result;
+    @try {
+        if (checkpoint) {
+            // No intermediate flush, no alternate format or extra copying.
+            // If deflate cannot save space, the existing stored fallback wins.
+            for (NSUInteger offset=0;offset<data.length;) {
+                checkpoint();
+                if (!s.avail_out) return data;
+                s.next_in=(Bytef *)data.bytes+offset;
+                s.avail_in=(uInt)MIN(ZIPChunk,data.length-offset);
+                while (s.avail_in) {
+                    if (!s.avail_out || deflate(&s,Z_NO_FLUSH)!=Z_OK) return data;
+                }
+                offset=s.total_in;
+            }
+            checkpoint();
+        }
+        result=deflate(&s,Z_FINISH);
+        if (checkpoint) checkpoint();
+        if (result != Z_STREAM_END) return data;
+        out.length = s.total_out;
+        return out;
+    } @finally {
+        deflateEnd(&s);
+    }
 }
-NSUInteger PackedLength(NSData *data) { return compressEntry(data).length; }
+NSUInteger PackedLength(NSData *data) { return PackedLengthChecked(data,nil); }
+NSUInteger PackedLengthChecked(NSData *data,void (^checkpoint)(void)) {
+    return compressEntry(data,checkpoint).length;
+}
 NSData *PackPublication(NSDictionary *files, void (^checkpoint)(void)) {
     NSMutableData *zip = [NSMutableData data], *central = [NSMutableData data];
     NSMutableArray *order = [files.allKeys mutableCopy];
@@ -129,7 +181,7 @@ NSData *PackPublication(NSDictionary *files, void (^checkpoint)(void)) {
     for (NSString *name in order) @autoreleasepool {
         if (checkpoint) checkpoint();
         NSData *keyData = [name dataUsingEncoding:NSUTF8StringEncoding], *data = files[name];
-        NSData *packed = compressEntry(data);
+        NSData *packed = compressEntry(data,checkpoint);
         NSUInteger offset = zip.length;
         put32(zip,0x04034b50);
         put32(central,0x02014b50);
@@ -163,5 +215,6 @@ NSData *PackPublication(NSDictionary *files, void (^checkpoint)(void)) {
     put32(zip,central.length);
     put32(zip,offset);
     put16(zip,0);
+    if (checkpoint) checkpoint();
     return zip;
 }

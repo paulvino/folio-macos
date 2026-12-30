@@ -61,13 +61,20 @@ NSData *fetchImage(NSURL *u, NSString **format, NSInteger *http, NSString **why,
 @interface BookEngine ()
 @property(readwrite) NSData *preparedArchive;
 @property NSMutableDictionary *rasterSources;
+@property(copy) void (^finalizePublicationMetadata)(NSMutableDictionary<NSString *,NSData *> *candidate);
 @property(strong) NSURL *base, *epub, *original;
 @property(strong) NSMutableDictionary *assets, *imageDigests, *media, *props, *ids, *owner;
 @property(strong) NSMutableSet *ambiguous;
+// Raw source fragments to final XHTML IDs, separately for each chapter.
+@property(strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSString *,NSString *> *> *outputIDs;
+// A shared stylesheet must mean the same thing in every split chapter.
+@property NSMutableDictionary<NSString *,NSString *> *selectorIDs;
+@property NSMutableSet<NSString *> *generatedSelectorIDs;
+@property NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *selectorVariants;
 @property(strong) NSMutableOrderedSet *notes;
 @property(strong) NSArray<FolioPart *> *parts;
-@property(copy) NSString *sourceCover, *posted, *currentPart;
-@property BOOL manualCover, sourceCoverVisible, dry, referenceTypography, network, allowPlaceholders;
+@property(copy) NSString *sourceCover, *posted, *currentPart, *bookLanguage;
+@property BOOL readingCoverReference, manualCover, sourceCoverVisible, dry, referenceTypography, network, allowPlaceholders;
 @property NSUInteger nassets, total, remoteFailures, remote403, localApplied;
 @property NSURL *replacementDir;
 @property NSDictionary<NSString *, NSString *> *replacementNames;
@@ -85,12 +92,14 @@ NSData *fetchImage(NSURL *u, NSString **format, NSInteger *http, NSString **why,
 @property NSMutableArray<NSString *> *pageLinks;
 @property NSUInteger pageLength;
 @property NSUInteger pageLineBreaks;
+- (BOOL)reservedSlotWarning;
 - (void)validateCancelled;
 - (void)note:(NSString *)msg;
 - (NSURL *)local:(NSString *)ref at:(NSURL *)from;
 @end
 
 @interface BookEngine (ImageDownloader)
+- (NSUInteger)sourceSlot:(NSString *)ref;
 - (FolioRemoteImage *)remoteFor:(NSString *)ref components:(NSURLComponents *)c;
 - (void)downloadPendingUntil:(NSTimeInterval)deadline freshOnly:(BOOL)fresh;
 - (void)ensureImageCache;
@@ -105,6 +114,7 @@ NSData *fetchImage(NSURL *u, NSString **format, NSInteger *http, NSString **why,
 @end
 @interface BookEngine (CSSProcessor)
 - (NSString *)css:(NSString *)input from:(NSURL *)u;
+- (NSString *)styleSheet:(NSString *)input from:(NSURL *)u;
 @end
 @interface BookEngine (LinkResolver)
 - (NSString *)anchor:(NSString *)r at:(NSURL *)u;

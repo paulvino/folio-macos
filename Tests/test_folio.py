@@ -262,7 +262,7 @@ class Books(unittest.TestCase):
         self.html('<p><a href="https://example.invalid/page?q=1">Обычная ссылка</a></p><img id="missing" src="https://example.invalid/illusion" align="center" width="600" alt="Рисунок">','<style>@import url("https://example.invalid/s.css") print; p{font-size:12px}</style>')
         self.runapp(ok=False);self.assertFalse(self.o.exists())
         r=self.runapp('--allow-placeholders');self.assertIn('Unavailable external resources: 1',r.stderr);self.assertIn('CSS import',r.stderr)
-        d,op,nav=self.read();h=ET.fromstring(d['EPUB/chapter-0001.xhtml']);self.assertEqual(h.find('.//'+H+'a').get('href'),'https://example.invalid/page?q=1');span=h.find(".//*[@id='missing']");self.assertEqual(span.get('id'),'missing');self.assertIn('Изображение недоступно',span.text)
+        d,op,nav=self.read();h=ET.fromstring(d['EPUB/chapter-0001.xhtml']);self.assertEqual(h.find('.//'+H+'a').get('href'),'https://example.invalid/page?q=1');span=h.find(".//*[@id='missing']");self.assertEqual(span.get('id'),'missing');self.assertIn('Image unavailable',span.text)
         self.assertNotIn(b's.css',d['EPUB/chapter-0001.xhtml'])
         self.html('<img alt="local" src="https://127.0.0.1/private">');self.runapp('--download-images','--allow-placeholders')
     def test_source_language_and_hidden_metadata(self):
@@ -275,6 +275,30 @@ class Books(unittest.TestCase):
                 self.runapp(); _,o,_=self.read()
                 for key,value in [('language',expected),('publisher','North'),('description','A description')]:
                     self.assertEqual(o.findtext('.//'+DC+key),value)
+    def test_generated_reading_labels_use_source_language(self):
+        for attr,lang,ru in [('lang="en-GB"','en-GB',False),('xml:lang="ru-RU"','ru-RU',True),
+                             ('lang="fr-CA"','fr-CA',False),('','und',False)]:
+            with self.subTest(lang=lang):
+                self.html('<p>Exact author text &amp; symbols.</p><img id="missing" src="https://example.invalid/raster" alt="Author supplied alt"/>',
+                    after='<div id="afterword"><h2 class="toc-heading"> </h2><p>Unchanged ending.</p></div>')
+                source=self.i.read_text().replace('lang="en"',attr).replace('>Preface<','> <')
+                self.i.write_text(source)
+                self.runapp('--allow-placeholders','--cover',str(self.pic))
+                files,opf,toc=self.read()
+                self.assertEqual(opf.findtext('.//'+DC+'language'),lang)
+                nav=ET.fromstring(files['EPUB/nav.xhtml'])
+                self.assertEqual(nav.findtext('.//'+H+'h1'),'Оглавление' if ru else 'Contents')
+                self.assertEqual(nav.findtext('.//'+H+'h2'),'Страницы' if ru else 'Pages')
+                self.assertEqual([a.text for a in toc.iter(H+'a')],
+                    ['Предисловие' if ru else 'Preface','Книга','Послесловие' if ru else 'Afterword'])
+                cover=ET.fromstring(files['EPUB/cover.xhtml'])
+                self.assertEqual(cover.findtext('.//'+H+'title'),'Обложка' if ru else 'Cover')
+                self.assertEqual(cover.find('.//'+H+'img').get('alt'),'Обложка' if ru else 'Cover')
+                page=ET.fromstring(files['EPUB/chapter-0001.xhtml'])
+                self.assertIn('Exact author text & symbols.',''.join(page.itertext()))
+                self.assertEqual(page.find(".//*[@id='missing']").text,
+                    '[Изображение недоступно №1 — Author supplied alt]' if ru else '[Image unavailable #1 — Author supplied alt]')
+
     def test_work_language_over_template(self):
         self.html('<p>Linguistic content unchanged.</p>')
         self.i.write_text(self.i.read_text().replace('<h1>Книга</h1>', '<h1>Книга</h1><dl><dt>Language:</dt><dd>Русский</dd></dl>'))
@@ -386,9 +410,14 @@ class Books(unittest.TestCase):
         self.html('<img src="large.png" alt="Photo"><img src="large.jpg" alt="Photo">')
         self.runapp('--cover',large);d,op,nav=self.read()
         out=d['EPUB/asset-00001.png'];cw,ch,_,alpha=struct.unpack('>IIBB',out[16:26]);self.assertEqual(alpha,6);self.assertLess(len(out),len(src));self.assertLessEqual(max(cw,ch),1200);self.assertAlmostEqual(cw/ch,w/h,places=2)
-        out=d['EPUB/cover.png'];cw,ch,_,alpha=struct.unpack('>IIBB',out[16:26]);self.assertEqual(alpha,6);self.assertLess(len(out),len(src));self.assertLessEqual(max(cw,ch),1200)
+        designated=[i.get('href') for i in op.iter(OPF+'item') if i.get('properties')=='cover-image']
+        self.assertEqual(len(designated),1)
+        out=d['EPUB/'+designated[0]];cw,ch,_,alpha=struct.unpack('>IIBB',out[16:26]);self.assertEqual(alpha,6);self.assertLess(len(out),len(src));self.assertLessEqual(max(cw,ch),1200)
         out=d['EPUB/asset-00002.jpg'];self.assertTrue(out.startswith(b'\xff\xd8'));self.assertLess(len(out),jpg.stat().st_size)
-        self.runapp('--cover',jpg);d,op,nav=self.read();self.assertTrue(d['EPUB/cover.jpg'].startswith(b'\xff\xd8'));self.assertLess(len(d['EPUB/cover.jpg']),jpg.stat().st_size)
+        self.runapp('--cover',jpg);d,op,nav=self.read()
+        designated=[i.get('href') for i in op.iter(OPF+'item') if i.get('properties')=='cover-image']
+        self.assertEqual(len(designated),1)
+        self.assertTrue(d['EPUB/'+designated[0]].startswith(b'\xff\xd8'));self.assertLess(len(d['EPUB/'+designated[0]]),jpg.stat().st_size)
     def test_reject_generic_saved_web_and_corrupt_local(self):
         self.i.write_text('<html><head><title>Saved</title></head><body><div id="workskin"><div id="chapters"><p>Not a download</p></div></div></body></html>')
         self.o.write_bytes(b'old');r=self.runapp('--download-images',ok=False);self.assertIn('HTML',r.stderr);self.assertEqual(self.o.read_bytes(),b'old')

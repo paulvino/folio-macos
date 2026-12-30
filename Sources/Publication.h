@@ -7,8 +7,15 @@
 @property(readonly) FolioPicture *current;
 @property(readonly) BOOL hasCover;
 + (instancetype)open:(NSURL *)url gallery:(BOOL)gallery operation:(NSOperation *)op error:(NSError **)error;
++ (instancetype)open:(NSURL *)url gallery:(BOOL)gallery operation:(NSOperation *)op
+                  journal:(FolioLog *)log error:(NSError **)error;
 + (NSDictionary *)mergeDuplicates:(NSDictionary *)files types:(NSDictionary *)types;
++ (NSDictionary *)remapRasters:(NSDictionary *)files types:(NSDictionary *)types
+                       paths:(NSDictionary<NSString *,NSString *> *)paths media:(NSDictionary<NSString *,NSString *> *)media;
 + (NSDictionary *)inspectFiles:(NSDictionary *)files;
++ (NSDictionary *)inspectFiles:(NSDictionary *)files checkpoint:(void (^)(void))checkpoint;
++ (NSDictionary *)mergeDuplicates:(NSDictionary *)files types:(NSDictionary *)types
+                       checkpoint:(void (^)(void))checkpoint;
 - (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error;
 - (BOOL)saveCopy:(NSURL *)url engine:(BookEngine *)engine cover:(NSURL *)cover remove:(BOOL)remove metadata:(NSDictionary *)overrides error:(NSError **)error;
 - (BOOL)saveCopy:(NSURL *)url cover:(NSURL *)cover remove:(BOOL)remove error:(NSError **)error;

@@ -114,6 +114,8 @@
 @implementation FolioImageJob
 - (instancetype)init {
     if ((self = [super init])) {
+        _slots = [NSMutableDictionary dictionary];
+        _coverReferences = [NSMutableSet set];
         _items = [NSMutableDictionary dictionary];
         _ordered = [NSMutableArray array];
     }
@@ -144,6 +146,9 @@
     self.preparedForExport = NO;
     self.downloaded = 0;
     self.overBudget = NO;
+    [self.slots removeAllObjects];
+    [self.coverReferences removeAllObjects];
+    self.reserveChangedOrder = NO;
     [self.items removeAllObjects];
     [self.ordered removeAllObjects];
     NSURL *root = self.cacheRoot;

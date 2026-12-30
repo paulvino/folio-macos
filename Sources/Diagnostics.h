@@ -29,6 +29,9 @@ typedef NS_ENUM(uint32_t, FStage) {
     FChoose,
     FCollect,
     FUnavailable,
+    FEpubOpen,
+    FEpubOptimize,
+    FRemoveCover,
     FStageCount
 };
 typedef NS_ENUM(uint32_t, FResult) { FOpen, FSuccess, FSkip, FPartial, FCancel, FError };

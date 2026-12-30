@@ -34,6 +34,10 @@ int main(int argc, const char *argv[]) {
             if (book && embedded) {
                 NSInteger index = [a[5] integerValue];
                 if (index < 1 || index > book.pictures.count || ![a[5] isEqual:@(index).stringValue]) {
+                    FolioLog *log=[FolioLog new];
+                    [log stage:FEpubOptimize];
+                    [log stage:FSelect];
+                    [log finish:FError];
                     fprintf(stderr,"--picture: 1…%lu\n",(unsigned long)book.pictures.count);
                     return 2;
                 }
